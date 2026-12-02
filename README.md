@@ -18,14 +18,14 @@ filtros; Buho genera el `CriteriaQuery` automáticamente.
 <dependency>
     <groupId>io.github.angelnavarror</groupId>
     <artifactId>buho-api</artifactId>
-    <version>1.0.18</version>
+    <version>1.0.19</version>
 </dependency>
 ```
 
 ### Gradle
 
 ```groovy
-implementation 'io.github.angelnavarror:buho-api:1.0.18'
+implementation 'io.github.angelnavarror:buho-api:1.0.19'
 ```
 
 ## Configuración
@@ -1426,6 +1426,8 @@ public class BuhoConfig {
 - `org.angbyte.config`, `resources`, `service`, `repositories`, `model`: búsquedas dinámicas (`BuhoAutoConfiguration`).
 - `org.angbyte.seguridad` (desde 1.0.17): filtro de token JWT para cualquier servicio que reciba tokens firmados con
   HMAC (`SeguridadTokenAutoConfiguration`, apagado por defecto).
+- `org.angbyte.cliente` (desde 1.0.19): `ClienteBusquedaRemota<T>`, cliente de los endpoints de búsqueda de otro
+  servicio que use buho-api (lotes por campo clave, caché, total `rootSize`).
 
 ## Filtro de token JWT (`org.angbyte.seguridad`)
 
@@ -1485,9 +1487,67 @@ public class AccesoPorRol implements VerificadorAcceso {   // opcional: chequeo 
 String usuario = UsuarioActual.actual();   // en cualquier capa, durante la petición
 ```
 
+## Cliente de búsqueda remota (`org.angbyte.cliente`)
+
+`ClienteBusquedaRemota<T>` consume desde otro servicio los endpoints de búsqueda de buho-api (`findBy/page`,
+`findBy/count`, `findBy/exists`) para una entidad. No es un bean: cada aplicación lo arma con su builder, con su tipo
+de fila, su entidad, su campo clave y su mensaje de error.
+
+- `porClave(valor)` / `porClaves(valores)`: filas cuyo campo clave es exactamente el valor; los valores se recortan,
+  se quitan repetidos y se piden en lotes con un `IN` sin `trim`/`upper` (usa el índice). Las ausentes no salen en el mapa.
+- Caché opcional con vigencia para halladas y para ausentes; `olvidar(valor)` tras un alta o cambio y `vaciarCache()`.
+- `buscar(BusquedaModel)`: búsqueda libre sin caché; devuelve `Pagina(filas, total)` con el total del header `rootSize`.
+  Si el modelo no trae entidad, se usa la del cliente.
+- `contar(q)` y `existe(q)`.
+- Si el servicio no responde o devuelve error (incluido el 409 con header `error`), WARN `[BusquedaRemota]` con el
+  detalle y se lanza la excepción configurada (por omisión `ResponseStatusException` 503).
+
+| Opción del builder | Por omisión | Qué hace |
+|--------------------|-------------|----------|
+| `para(tipo, entidad, campoClave, clave)` | obligatoria | Tipo de fila, entidad remota, campo de búsqueda por clave y cómo leer la clave de una fila. |
+| `url(String)` | obligatoria | Url base del servicio. |
+| `rutaBusquedas(String)` | `filters` | Ruta de los endpoints en el servicio (su `buho.path`). |
+| `timeouts(conexion, lectura)` | 3 s / 15 s | Timeouts HTTP. |
+| `lote(lote, cacheMax)` | 200 / 20 000 | Valores por llamada y tope de la caché (al pasarlo se vacía). |
+| `vigencia(halladas, ausentes)` | 10 min / 1 min | Vigencia en caché. |
+| `sinCache()` | con caché | Cada `porClave` consulta el servicio. |
+| `encabezados(Consumer<HttpHeaders>)` | ninguno | Completa los headers de cada llamada (p. ej. reenviar el Bearer). |
+| `convertidores(List<HttpMessageConverter<?>>)` | los de `RestTemplate` | Convertidores JSON propios (formato de fechas, módulos). |
+| `mensajeSinServicio(String)` | `El servicio remoto no responde…` | 503 con ese texto si el servicio no responde. |
+| `errorSinServicio(Function<RestClientException, RuntimeException>)` | 503 | Excepción propia si el servicio no responde. |
+
+```java
+@Service
+public class ProductoRemoto {
+    private final ClienteBusquedaRemota<Producto> cliente;
+
+    public ProductoRemoto(@Value("${app.url-inventario}") String url) {
+        cliente = ClienteBusquedaRemota.para(Producto.class, "Producto", "codigo", Producto::getCodigo)
+                .url(url)
+                .rutaBusquedas("filters")
+                .lote(100, 10_000)
+                .vigencia(Duration.ofMinutes(5), Duration.ofSeconds(30))
+                .encabezados(h -> h.setBearerAuth(tokenActual()))
+                .mensajeSinServicio("El inventario no responde. Intente de nuevo en unos minutos.")
+                .build();
+    }
+
+    public Map<String, Producto> porCodigos(List<String> codigos) {
+        return cliente.porClaves(codigos);   // un IN por cada 100 códigos, el resto desde la caché
+    }
+
+    public ClienteBusquedaRemota.Pagina<Producto> porNombre(String texto, int pagina) {
+        BusquedaModel q = BusquedaModel.builder("Producto")
+                .whereCondition("nombre", BusquedaModel.WhereCondition.like(texto.toUpperCase() + "%"))
+                .first(pagina * 20).pageSize(20).build();
+        return cliente.buscar(q);   // filas de la página y total (rootSize)
+    }
+}
+```
+
 ## Versiones
 
-Última: **1.0.18** (2026-12-02). Cambios de cada versión en [CHANGELOG.md](CHANGELOG.md).
+Última: **1.0.19** (2026-12-02). Cambios de cada versión en [CHANGELOG.md](CHANGELOG.md).
 
 ## Publicación
 

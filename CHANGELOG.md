@@ -3,6 +3,16 @@
 Cambios de cada versión publicada en Maven Central (`io.github.angelnavarror:buho-api`), de la más nueva a la más
 vieja. Las versiones anteriores a 1.0.16 se reconstruyeron comparando las fuentes publicadas de cada versión.
 
+## 1.0.19 (2026-12-02)
+
+### Añadido
+- `org.angbyte.cliente.ClienteBusquedaRemota<T>`: cliente genérico de los endpoints de búsqueda de otro servicio que
+  use buho-api (`findBy/page`, `findBy/count`, `findBy/exists`), armado con builder: búsqueda por campo clave de uno o
+  varios valores en lotes configurables, caché opcional con vigencia de halladas y de ausentes, búsqueda libre
+  paginada con total (header `rootSize`), headers por callback (p. ej. autorización), timeouts, ruta de búsquedas
+  configurable (`filters` por omisión) y excepción configurable cuando el servicio no responde (503 por omisión).
+- README: sección «Cliente de búsqueda remota» con tabla de opciones y ejemplo.
+
 ## 1.0.18 (2026-12-02)
 
 ### Cambiado
