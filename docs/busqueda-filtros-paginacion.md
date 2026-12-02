@@ -129,8 +129,8 @@ Todos son `POST`, reciben JSON y responden JSON. La ruta base es `buho.path` (po
 |----------|--------|-----------|----------|
 | `/filters/findBy` | `BusquedaModel` | Lista de entidades o de mapas (`[]` sin resultados) | 409 + cabecera `error` |
 | `/filters/findBy/page` | `BusquedaModel` | Página; total en la cabecera `rootSize` | 409 + cabecera `error` |
-| `/filters/findBy/count` | `BusquedaModel` | `Long` con el total | 200 con `0` (el error queda en el log) |
-| `/filters/findBy/exists` | `BusquedaModel` | `true` / `false` | 200 con `false` (el error queda en el log) |
+| `/filters/findBy/count` | `BusquedaModel` | `Long` con el total | 409 + cabecera `error` si un filtro es inválido; otros errores: 200 con `0` (en el log) |
+| `/filters/findBy/exists` | `BusquedaModel` | `true` / `false` | 409 + cabecera `error` si un filtro es inválido; otros errores: 200 con `false` (en el log) |
 | `/filters/findBy/max` | `BusquedaModel` | **Siempre `0`**: no implementado todavía | — |
 | `/filters/save/entiti` | `GuardarModel` | `Respuesta` | ver [Guardar y eliminar](guardar-eliminar.md) |
 | `/filters/save/entiti/map` | `GuardarModel` | `Respuesta` | ver [Guardar y eliminar](guardar-eliminar.md) |
@@ -230,7 +230,9 @@ Un filtro con valor simple (`"estado": "A"`) es una igualdad. Para otro operador
 ### Tipos admitidos en `values`
 
 `String`, `Long`, `Integer`, `Short`, `Byte`, `Double`, `Float`, `Boolean`, `BigDecimal`, `BigInteger`, `Date`,
-`LocalDate`, `LocalDateTime`, `OffsetDateTime`, `Instant` y enums. El valor se convierte al tipo del campo.
+`LocalDate`, `LocalDateTime`, `OffsetDateTime`, `ZonedDateTime`, `Instant` y enums. El valor se convierte al tipo del
+campo; si no se puede (campo inexistente, `"abc"` en un número, fecha ilegible) la búsqueda responde 409 con la
+cabecera `error` (desde 1.0.21; antes el filtro se descartaba y salían todas las filas).
 
 ### Formatos de fecha
 
@@ -243,6 +245,10 @@ Un filtro con valor simple (`"estado": "A"`) es una igualdad. Para otro operador
 | `yyyy-MM-dd` | `2024-06-15` |
 | `dd/MM/yyyy` | `15/06/2024` |
 | Milisegundos epoch | `1718441400000` |
+
+Los campos `Date`, `OffsetDateTime`, `ZonedDateTime` e `Instant` aceptan todos estos formatos (los tres últimos desde
+1.0.21); sin zona, el valor se toma en la zona de [DateTimeSettings](#fechas-datetimesettings). Una fecha sin hora es
+el inicio del día, salvo el tope de un `BETWEEN`, que llega al fin del día.
 
 ---
 
@@ -349,6 +355,24 @@ use un `WhereCondition` con `comparador` `OR` o `AND` y las condiciones en `valu
 ```
 
 SQL aproximado: `WHERE (p.codigo LIKE 'LAP%' OR p.codigo LIKE 'MON%') ORDER BY p.nombre, p.id`.
+
+Para un OR entre **campos distintos**, cada elemento de `values` puede ser un mapa `{"campo": condición}`. La clave de
+fuera tiene que ser un atributo real de la entidad aunque no se use (si no, responde 409 «Unable to locate Attribute»):
+
+```json
+{
+  "entity": "Producto",
+  "filters": {
+    "id": {
+      "comparador": "OR",
+      "values": [
+        { "codigo": { "comparador": "STARTS_WITH", "values": ["LAP"], "upper": false, "trim": false },
+          "stock":  { "comparador": "EQ", "values": [0] } }
+      ]
+    }
+  }
+}
+```
 
 ---
 

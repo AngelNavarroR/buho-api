@@ -19,7 +19,7 @@
 
     <properties>
         <java.version>17</java.version>
-        <buho-api.version>1.0.20</buho-api.version>
+        <buho-api.version>1.0.21</buho-api.version>
     </properties>
 
     <dependencies>

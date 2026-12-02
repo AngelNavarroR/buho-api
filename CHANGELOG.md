@@ -3,6 +3,31 @@
 Cambios de cada versión publicada en Maven Central (`io.github.angelnavarror:buho-api`), de la más nueva a la más
 vieja. Las versiones anteriores a 1.0.16 se reconstruyeron comparando las fuentes publicadas de cada versión.
 
+## 1.0.21 (2026-12-02)
+
+### Corregido
+- Un filtro que no se puede construir (campo inexistente, valor que no corresponde al tipo del campo, comparador
+  nulo) ya no se descarta en silencio devolviendo todas las filas: la búsqueda lanza `FiltroInvalidoException`
+  (`org.angbyte.repositories`, `RuntimeException`) y `findBy`, `findBy/page`, `findBy/count` y
+  `findBy/exists` responden **409** con el motivo en la cabecera `error`. Se registra una vez en WARNING con la
+  entidad, el campo y el valor.
+- `OffsetDateTime`, `ZonedDateTime` e `Instant` aceptan los mismos formatos que `LocalDateTime` y `LocalDate`
+  (`"2026-12-02 00:00:00"`, `"2026-12-02"`, ...) además de ISO con zona, en la zona de `DateTimeSettings` (por omisión
+  la del sistema). Antes solo ISO con zona: el valor quedaba como texto y el filtro se descartaba.
+- `OR` con condiciones anidadas por JSON (`{"comparador": ..., "values": [...]}`) y con mapa de campos se descartaba y
+  devolvía todas las filas; un `AND` armado con `WhereCondition` desde Java también se descartaba. Ahora se aplican.
+  (El `AND` por JSON sobre un campo ya funcionaba.)
+- `findBy/count` y `findBy/exists` con una entidad que no existe responden 409 «Entidad no encontrada», como
+  `findBy/page`; antes daban 200 con cuerpo vacío o `false`.
+- `/findBy/exists` incluye la cabecera `error` en el 409.
+- El controlador registra un filtro inválido como aviso sin stacktrace (ya se registró al armarlo); los demás errores siguen en SEVERE.
+- `META-INF/persistence.xml` (unidad `buho-test` de las pruebas) pasa a `src/test/resources` y ya no viaja en el jar.
+
+### Cambiado
+- `printStackTrace` y `System.err` de `BuhoPersistableImpl` y `JacksonDebugConfig` pasan al logger de la clase.
+- `findBy/count` y `findBy/exists` siguen respondiendo `0` / `false` ante otros errores de consulta (tiempo agotado,
+  SQL); solo un filtro inválido da 409.
+
 ## 1.0.20 (2026-12-02)
 
 ### Corregido

@@ -6,6 +6,7 @@ import org.angbyte.model.BusquedaModel;
 import org.angbyte.model.GuardarModel;
 import org.angbyte.model.Respuesta;
 import org.angbyte.repositories.BuhoPersistable;
+import org.angbyte.repositories.FiltroInvalidoException;
 import org.angbyte.utils.Utilities;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -104,7 +105,9 @@ public class BuhoService {
             // El error NO se traga: subiendolo, el catch de BuhoApi responde 409 con el detalle en
             // la cabecera `error`, que es justo para lo que existe. Antes se registraba aqui y se
             // devolvia null, o sea un 200 vacio indistinguible de una busqueda sin resultados.
-            LOG.log(Level.SEVERE, "", e);
+            if (!(e instanceof FiltroInvalidoException)) {
+                LOG.log(Level.SEVERE, "", e);
+            }
             throw e instanceof RuntimeException ? (RuntimeException) e : new IllegalStateException(e.getMessage(), e);
         }
         return null;
@@ -146,6 +149,8 @@ public class BuhoService {
         try {
             boolean exists = repository.exists(data);
             return exists;
+        } catch (FiltroInvalidoException e) {
+            throw e;
         } catch (Exception e) {
             LOG.log(Level.SEVERE, "", e);
         }
@@ -233,6 +238,8 @@ public class BuhoService {
         try {
             Long rsd = repository.count(data);
             return rsd;
+        } catch (FiltroInvalidoException e) {
+            throw e;
         } catch (Exception e) {
             LOG.log(Level.SEVERE, "", e);
         }

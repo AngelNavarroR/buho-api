@@ -15,6 +15,7 @@ Solo los cambios que pueden obligar a tocar código o configuración al subir de
 
 | Desde → hasta | ¿Hay que tocar algo? |
 |---------------|----------------------|
+| 1.0.20 → 1.0.21 | Revisar: un filtro inválido (campo inexistente, valor de otro tipo) ahora da 409 con la cabecera `error` en vez de devolver todas las filas, también en `count` y `exists`. OR/AND anidados por JSON ahora filtran. |
 | 1.0.19 → 1.0.20 | Revisar: `GE`/`LE` (y `gte()`) dejan de comportarse como igualdad; la validación `<` ahora exige menor que 0; los repositorios JPA propios de la aplicación vuelven a registrarse. |
 | 1.0.18 → 1.0.19 | No. Solo se añade `ClienteBusquedaRemota`. |
 | 1.0.17 → 1.0.18 | Sí, si usaba `org.angbyte.personas.ClientePersonas` (retirado). |
@@ -25,6 +26,18 @@ Solo los cambios que pueden obligar a tocar código o configuración al subir de
 | 1.0.10 → 1.0.12 | Revisar búsquedas que dependían de `upper` siempre activo y de `resolverDto`. |
 | 1.0.8 → 1.0.10 | Revisar quien implementa `BuhoPersistable`. |
 | 1.0.6 → 1.0.8 | Revisar quien llama a `BuhoPersistable.save(Object)`. |
+
+## 1.0.21: un filtro inválido da 409
+
+Hasta 1.0.20, un filtro que no se podía construir (campo que no existe, `"abc"` en un campo numérico, una fecha con
+un formato no admitido) se descartaba y la búsqueda devolvía **todas las filas** con 200. Ahora `findBy`,
+`findBy/page`, `findBy/count` y `findBy/exists` responden **409** con el motivo en la cabecera `error`, por ejemplo
+`Filtro invalido en Pedido.total (GE [abc]): Error coercing value`. Quien llame al repositorio desde Java recibe
+`FiltroInvalidoException`.
+
+Qué revisar: clientes que mandaban filtros con campos o valores incorrectos y no lo notaban (antes recibían todo).
+Los `OR`/`AND` anidados enviados por JSON también se descartaban; ahora filtran, así que pueden devolver menos filas
+que antes.
 
 ## 1.0.18: se retira el cliente de personas
 

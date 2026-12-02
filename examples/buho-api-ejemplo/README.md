@@ -1,7 +1,7 @@
 # buho-api-ejemplo
 
 Tienda mínima (Spring Boot 3.2.3, Java 17, H2 en memoria) que usa
-[`io.github.angelnavarror:buho-api:1.0.20`](https://central.sonatype.com/artifact/io.github.angelnavarror/buho-api)
+[`io.github.angelnavarror:buho-api:1.0.21`](https://central.sonatype.com/artifact/io.github.angelnavarror/buho-api)
 desde Maven Central. No hay controladores propios: los endpoints de búsqueda y guardado los registra
 buho-api por autoconfiguración sobre las entidades JPA del proyecto.
 

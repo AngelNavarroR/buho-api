@@ -4,6 +4,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.angbyte.model.BusquedaModel;
 import org.angbyte.model.GuardarModel;
+import org.angbyte.repositories.FiltroInvalidoException;
 import org.angbyte.service.BuhoService;
 import org.angbyte.utils.Utilities;
 import org.springframework.http.HttpStatus;
@@ -46,7 +47,7 @@ public class BuhoApi {
             result = this.service.findAllDinamic(data);
             Utilities.logs(this, data, request, result);
         } catch (Exception e) {
-            LOG.log(Level.SEVERE, request.getRequestURI() + ": " + data, e);
+            registrarError(request.getRequestURI(), data, e);
             headers.add("error", e.getMessage());
             return new ResponseEntity<>(headers, HttpStatus.CONFLICT);
         }
@@ -61,7 +62,7 @@ public class BuhoApi {
             result = this.service.findAllDinamic(data, headers);
             Utilities.logs(this, data, request, result);
         } catch (Exception e) {
-            LOG.log(Level.SEVERE, "/busquedas/findBy/page" + data, e);
+            registrarError("/findBy/page", data, e);
             headers.add("error", e.getMessage());
             return new ResponseEntity<>(headers, HttpStatus.CONFLICT);
         }
@@ -76,7 +77,7 @@ public class BuhoApi {
             result = this.service.count(data, headers);
             Utilities.logs(this, data, request, result);
         } catch (Exception e) {
-            LOG.log(Level.SEVERE, "/busquedas/findBy/count: " + data, e);
+            registrarError("/findBy/count", data, e);
             headers.add("error", e.getMessage());
 //            ResponseEntity.internalServerError().body(headers);
             return new ResponseEntity<>(headers, HttpStatus.CONFLICT);
@@ -106,8 +107,10 @@ public class BuhoApi {
             result = this.service.existe(data);
             Utilities.logs(this, data, request, result);
         } catch (Exception e) {
-            LOG.log(Level.SEVERE, "", e);
-            return new ResponseEntity<>(HttpStatus.CONFLICT);
+            registrarError("/findBy/exists", data, e);
+            MultiValueMap<String, String> headers = new LinkedMultiValueMap<>();
+            headers.add("error", e.getMessage());
+            return new ResponseEntity<>(headers, HttpStatus.CONFLICT);
         }
         return new ResponseEntity<>(result, HttpStatus.OK);
     }
@@ -154,5 +157,14 @@ public class BuhoApi {
             return new ResponseEntity<>(HttpStatus.CONFLICT);
         }
         return new ResponseEntity<>(result, HttpStatus.OK);
+    }
+
+    /** Filtro inválido: aviso sin stacktrace (ya se registró al armarlo); otro error: SEVERE con stacktrace. */
+    private void registrarError(String ruta, BusquedaModel data, Exception e) {
+        if (e instanceof FiltroInvalidoException) {
+            LOG.log(Level.WARNING, ruta + ": " + e.getMessage());
+        } else {
+            LOG.log(Level.SEVERE, ruta + ": " + data, e);
+        }
     }
 }

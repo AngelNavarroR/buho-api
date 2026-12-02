@@ -295,6 +295,114 @@ class BuhoPersistableImplTest {
         assertEquals(soloP2, clavesPredio(repo, BusquedaModel.WhereCondition.gte(soloP2.get(0))));
     }
 
+    // ═══════════════════════════════════════════════════
+    // 1.0.21: OffsetDateTime con formatos locales y filtros inválidos
+    // ═══════════════════════════════════════════════════
+
+    /** Fija registrado en la zona del sistema: ESC-001 01/12 10:00, ESC-002 02/12 00:00, ESC-003 03/12 15:00. */
+    private void fijarRegistrado() {
+        java.time.ZoneId zona = java.time.ZoneId.systemDefault();
+        Map<String, java.time.LocalDateTime> horas = Map.of(
+                "ESC-001", java.time.LocalDateTime.of(2026, 12, 1, 10, 0),
+                "ESC-002", java.time.LocalDateTime.of(2026, 12, 2, 0, 0),
+                "ESC-003", java.time.LocalDateTime.of(2026, 12, 3, 15, 0));
+        em.getTransaction().begin();
+        for (EscrituraPropietario e : em.createQuery("FROM EscrituraPropietario", EscrituraPropietario.class).getResultList()) {
+            e.setRegistrado(horas.get(e.getNumEscritura()).atZone(zona).toOffsetDateTime());
+        }
+        em.getTransaction().commit();
+        em.clear();
+    }
+
+    private List<String> escrituras(BuhoPersistableImpl<Object> repo, String op, Object... valores) {
+        BusquedaModel model = BusquedaModel.builder("EscrituraPropietario")
+                .where("registrado", new BusquedaModel.WhereCondition(op, Arrays.asList(valores)))
+                .first(0).pageSize(50).build();
+        List<String> nums = new ArrayList<>();
+        for (Object o : repo.findAllDinamic(model)) {
+            nums.add(((EscrituraPropietario) o).getNumEscritura());
+        }
+        Collections.sort(nums);
+        return nums;
+    }
+
+    @Test
+    @DisplayName("FECHAS: OffsetDateTime acepta 'yyyy-MM-dd HH:mm:ss', 'yyyy-MM-dd' e ISO con zona en GE/LE/BETWEEN")
+    void testOffsetDateTimeFormatos() throws Exception {
+        fijarRegistrado();
+        BuhoPersistableImpl<Object> repo = newRepo();
+        String iso = java.time.LocalDateTime.of(2026, 12, 2, 0, 0)
+                .atZone(java.time.ZoneId.systemDefault()).toOffsetDateTime().toString();
+        List<String> desde2 = List.of("ESC-002", "ESC-003");
+        List<String> hasta2 = List.of("ESC-001", "ESC-002");
+        for (String v : List.of("2026-12-02 00:00:00", "2026-12-02", iso)) {
+            assertEquals(desde2, escrituras(repo, "GE", v), "GE " + v);
+            assertEquals(hasta2, escrituras(repo, "LE", v), "LE " + v);
+        }
+        // BETWEEN con fecha sola: el tope llega al fin del día.
+        assertEquals(List.of("ESC-002"), escrituras(repo, "BETWEEN", "2026-12-02", "2026-12-02"));
+        assertEquals(hasta2, escrituras(repo, "BETWEEN", "2026-12-01 00:00:00", "2026-12-02 23:59:59"));
+        String isoDia1 = java.time.LocalDateTime.of(2026, 12, 1, 0, 0)
+                .atZone(java.time.ZoneId.systemDefault()).toOffsetDateTime().toString();
+        assertEquals(hasta2, escrituras(repo, "BETWEEN", isoDia1, iso));
+        // Control: un rango sin filas devuelve [] (el filtro se aplica, no se descarta).
+        assertEquals(List.of(), escrituras(repo, "GE", "2027-01-01"));
+    }
+
+    private int filasJson(BuhoPersistableImpl<Object> repo, String json) {
+        BusquedaModel m = (BusquedaModel) org.angbyte.utils.Utilities.toObjectFromJson(json, BusquedaModel.class);
+        m.setFilters(m.getFilters());
+        return repo.findAllDinamic(m).size();
+    }
+
+    @Test
+    @DisplayName("OR/AND anidados desde JSON siguen filtrando (no dependen de descartar filtros)")
+    void testOrAndDesdeJson() throws Exception {
+        BuhoPersistableImpl<Object> repo = newRepo();
+        String or = "{\"entity\":\"Predio\",\"first\":0,\"pageSize\":50,\"filters\":{\"claveCat\":{\"comparador\":\"OR\",\"values\":["
+                    + "{\"comparador\":\"STARTS_WITH\",\"values\":[\"%s\"],\"upper\":false,\"trim\":false},"
+                    + "{\"comparador\":\"STARTS_WITH\",\"values\":[\"%s\"],\"upper\":false,\"trim\":false}]}}}";
+        assertEquals(2, filasJson(repo, String.format(or, "100101110090230", "100101110090240")));
+        assertEquals(1, filasJson(repo, String.format(or, "100101110090230", "999")));
+        assertEquals(0, filasJson(repo, String.format(or, "888", "999")));
+        String and = "{\"entity\":\"Predio\",\"first\":0,\"pageSize\":50,\"filters\":{\"direccion\":{\"comparador\":\"AND\",\"values\":["
+                     + "{\"comparador\":\"LIKE\",\"values\":[\"%s\"]},{\"comparador\":\"ENDS_WITH\",\"values\":[\"%s\"]}]}}}";
+        assertEquals(1, filasJson(repo, String.format(and, "principal", "123")));
+        assertEquals(0, filasJson(repo, String.format(and, "principal", "456")));
+        // AND desde el builder Java (WhereCondition anidados)
+        String p1 = "10010111009023000000000";
+        assertEquals(List.of(p1), clavesPredio(repo, new BusquedaModel.WhereCondition("AND", List.of(
+                new BusquedaModel.WhereCondition("GE", List.of(p1)), new BusquedaModel.WhereCondition("LE", List.of(p1))))));
+    }
+
+    private BusquedaModel filtroInvalido(String entidad, String campo, BusquedaModel.WhereCondition wc) {
+        return BusquedaModel.builder(entidad).where(campo, wc).first(0).pageSize(50).build();
+    }
+
+    @Test
+    @DisplayName("FILTRO INVÁLIDO: texto en campo numérico, fecha ilegible, campo inexistente y OR anidado fallan, no devuelven todo")
+    void testFiltroInvalidoFalla() throws Exception {
+        fijarRegistrado();
+        BuhoPersistableImpl<Object> repo = newRepo();
+        Map<String, BusquedaModel> casos = new LinkedHashMap<>();
+        casos.put("texto en Long", filtroInvalido("Predio", "id", new BusquedaModel.WhereCondition("GE", List.of("abc"))));
+        casos.put("fecha ilegible", filtroInvalido("EscrituraPropietario", "registrado", new BusquedaModel.WhereCondition("GE", List.of("no-es-fecha"))));
+        casos.put("campo inexistente", filtroInvalido("Predio", "noExiste", new BusquedaModel.WhereCondition("EQ", List.of("x"))));
+        casos.put("OR con rama inválida", filtroInvalido("Predio", "id", new BusquedaModel.WhereCondition("OR", List.of(
+                new BusquedaModel.WhereCondition("EQ", List.of("1")),
+                new BusquedaModel.WhereCondition("GE", List.of("abc"))))));
+        for (Map.Entry<String, BusquedaModel> c : casos.entrySet()) {
+            BusquedaModel m = c.getValue();
+            assertThrows(RuntimeException.class, () -> repo.findAllDinamic(m), "findBy: " + c.getKey());
+            assertThrows(RuntimeException.class, () -> repo.findAllDinamic(m, new LinkedMultiValueMap<>()), "page: " + c.getKey());
+            assertThrows(RuntimeException.class, () -> repo.count(m), "count: " + c.getKey());
+            assertThrows(RuntimeException.class, () -> repo.exists(m), "exists: " + c.getKey());
+        }
+        BusquedaModel sinEntidad = filtroInvalido("NoExiste", "id", new BusquedaModel.WhereCondition("EQ", List.of("1")));
+        assertThrows(FiltroInvalidoException.class, () -> repo.count(sinEntidad), "count: entidad inexistente");
+        assertThrows(FiltroInvalidoException.class, () -> repo.exists(sinEntidad), "exists: entidad inexistente");
+    }
+
     /** Objeto simple para probar las validaciones de guardado. */
     static class ConMonto {
         BigDecimal monto;
@@ -625,6 +733,9 @@ class BuhoPersistableImplTest {
         @Column
         private java.util.Date fecha;
 
+        @Column
+        private java.time.OffsetDateTime registrado;
+
         @ManyToOne(fetch = FetchType.LAZY)
         @JoinColumn(name = "propietario_id")
         private Propietario propietario;
@@ -640,6 +751,14 @@ class BuhoPersistableImplTest {
 
         public Long getId() {
             return id;
+        }
+
+        public String getNumEscritura() {
+            return numEscritura;
+        }
+
+        public void setRegistrado(java.time.OffsetDateTime registrado) {
+            this.registrado = registrado;
         }
     }
 }

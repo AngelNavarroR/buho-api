@@ -396,7 +396,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                         }
                     }
                 } catch (Exception e) {
-                    e.printStackTrace(System.err);
+                    LOGGER.log(Level.WARNING, "No se pudo aplicar el mapper toDto de " + busq.getEntity() + ", se devuelven las entidades", e);
                 }
                 return tuples;
             } else {
@@ -757,9 +757,10 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                             join = from;
                         }
                         findProperty = getPredicateField(idTrans, builder, nameField, join, condicion, from, null);
+                    } catch (FiltroInvalidoException e) {
+                        throw e;
                     } catch (Exception e) {
-                        LOGGER.log(Level.WARNING, "Error al buscar NameField " + nameField + " condicion " + condicion
-                                                  + " Join type " + (join != null ? join.getJavaType().getSimpleName() : "null"), e);
+                        throw filtroInvalido(join != null ? join.getJavaType().getSimpleName() : "null", key, condicion, e.getMessage(), e);
                     }
                     if (findProperty != null) {
                         predicates.add(findProperty);
@@ -774,6 +775,8 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                 return result;
             }
             Utilities.logs(this, "Predicates agregados al query 0");
+        } catch (FiltroInvalidoException e) {
+            throw e;
         } catch (Exception e) {
             LOGGER.log(Level.FINE, "BusquedaDinamica " + filtros);
             LOGGER.log(Level.SEVERE, "", e);
@@ -800,8 +803,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
             Expression path = null;
             if (!nameField.equalsIgnoreCase("SELECTCASE")) {
                 if (o == null) {
-                    LOGGER.log(Level.WARNING, clazzNameJoin + " No se encontro referencia a " + nameField);
-                    return null;
+                    throw filtroInvalido(clazzNameJoin, nameField, condicion, "entidad no encontrada en el metamodelo", null);
                 }
                 metaField = o.getAttribute(nameField);
                 path = join.get(nameField);
@@ -822,8 +824,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                 }
             }
             if (condicion == null || condicion.getComparador() == null) {
-                LOGGER.log(Level.INFO, "---> EntityModel No tiene comparador " + (ENTITY_PREFIX + clazzNameJoin) + " nameField " + nameField + " condicion " + condicion);
-                return null;
+                throw filtroInvalido(clazzNameJoin, nameField, condicion, "sin comparador", null);
             }
             switch (condicion.getComparador().toUpperCase()) {
                 case "NOTEQUAL":
@@ -988,32 +989,11 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                     LOGGER.log(Level.FINE, "Ingreso al OR values " + condicion.getValues());
                     List<Predicate> ors = new ArrayList<>(condicion.getValues().size());
                     for (Object cd : condicion.getValues()) {
-                        BusquedaModel.WhereCondition v = null;
-                        Map val = null;
-                        try {
-                            if (cd instanceof BusquedaModel.WhereCondition) {
-                                v = (BusquedaModel.WhereCondition) cd;
-                            } else if (cd instanceof Map) {
-                                val = (Map) cd;
-                            } else {
-                                LOGGER.log(Level.FINE, "Or values no es BusquedaDinamica.WhereCondition ni  Map " + cd);
-                                if (!cd.toString().startsWith("{")) {
-//                                    v = new BusquedaDinamica.WhereCondition("AND", Arrays.asList(cd));
-                                } else {
-                                    v = (BusquedaModel.WhereCondition) Utilities.toObjectFromJson(cd.toString(), BusquedaModel.WhereCondition.class);
-                                }
-                            }
-                        } catch (Exception e) {
-                            LOGGER.log(Level.WARNING, "No es js " + e.getMessage());
-                            v = new BusquedaModel.WhereCondition(null, null);
-                        }
-                        if ((v == null || v.getComparador() == null) && val != null) {
+                        BusquedaModel.WhereCondition v = condicionAnidada(cd);
+                        if (v == null) {
                             analizarOrPred(idTrans, builder, from, ors, cd, condicion, nameField);
-                        } else if (v != null && v.getComparador() != null) {
-                            ors.add(this.getPredicateField(idTrans, builder, nameField, join, v, from, condicion));
                         } else {
-                            BusquedaModel.WhereCondition oc = new BusquedaModel.WhereCondition(Arrays.asList(cd));
-                            ors.add(this.getPredicateField(idTrans, builder, nameField, join, oc, from, condicion));
+                            ors.add(this.getPredicateField(idTrans, builder, nameField, join, v, from, condicion));
                         }
                     }
                     return builder.or(ors.toArray(new Predicate[]{}));
@@ -1021,24 +1001,11 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                     if (Utilities.isNotEmpty(condicion.getValues())) {
                         List<Predicate> ands = new ArrayList<>(condicion.getValues().size());
                         for (Object cd : condicion.getValues()) {
-                            BusquedaModel.WhereCondition v = null;
-                            try {
-                                if (!cd.toString().startsWith("{")) {
-//                                v = new BusquedaDinamica.WhereCondition("AND", Arrays.asList(cd));
-                                } else {
-                                    v = (BusquedaModel.WhereCondition) Utilities.toObjectFromJson(cd.toString(), BusquedaModel.WhereCondition.class);
-                                }
-                            } catch (Exception e) {
-                                LOGGER.log(Level.WARNING, "No es js " + e.getMessage());
-                                v = new BusquedaModel.WhereCondition(null, null);
-                            }
-                            if (v.getComparador() == null && cd.toString().startsWith("{")) {
+                            BusquedaModel.WhereCondition v = condicionAnidada(cd);
+                            if (v == null) {
                                 analizarOrPred(idTrans, builder, from, ands, cd, condicion, null);
-                            } else if (v.getComparador() != null) {
-                                ands.add(this.getPredicateField(idTrans, builder, nameField, join, v, from, condicion));
                             } else {
-                                BusquedaModel.WhereCondition oc = new BusquedaModel.WhereCondition(Arrays.asList(cd));
-                                ands.add(this.getPredicateField(idTrans, builder, nameField, join, oc, from, condicion));
+                                ands.add(this.getPredicateField(idTrans, builder, nameField, join, v, from, condicion));
                             }
                         }
                         return builder.and(ands.toArray(new Predicate[]{}));
@@ -1074,12 +1041,32 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                         }
                     }
             }
+        } catch (FiltroInvalidoException e) {
+            throw e;
         } catch (Exception e) {
-            LOGGER.log(Level.FINE, "----->entityModel " + (ENTITY_PREFIX + clazzNameJoin) + " nameField " + nameField + " condicion " + condicion);
-            LOGGER.log(Level.SEVERE, "entityModel", e);
-            return null;
+            throw filtroInvalido(clazzNameJoin, nameField, condicion, e.getMessage(), e);
         }
         return null;
+    }
+
+    /**
+     * Arma la excepción de un filtro que no se pudo construir y la registra en WARNING con
+     * entidad, campo y valor. El stacktrace no se registra aquí: lo registra quien responda el error.
+     */
+    /** Entidad que no está en el modelo JPA: se registra en WARNING y se responde como filtro inválido. */
+    private FiltroInvalidoException entidadNoEncontrada(String entidad) {
+        String mensaje = ("Entidad no encontrada: " + entidad).replaceAll("[\r\n]+", " ");
+        LOGGER.log(Level.WARNING, mensaje);
+        return new FiltroInvalidoException(mensaje, null);
+    }
+
+    private FiltroInvalidoException filtroInvalido(String entidad, String campo, BusquedaModel.WhereCondition condicion,
+                                                   String motivo, Throwable causa) {
+        String mensaje = ("Filtro invalido en " + entidad + "." + campo
+                          + (condicion == null ? "" : " (" + condicion.getComparador() + " " + condicion.getValues() + ")")
+                          + ": " + motivo).replaceAll("[\\r\\n]+", " ");
+        LOGGER.log(Level.WARNING, mensaje);
+        return new FiltroInvalidoException(mensaje, causa);
     }
 
     private Predicate getPredicatelLike(Long idTrans, CriteriaBuilder builder, String nameField, From join, BusquedaModel.WhereCondition condicion, Root from, Expression path, int i, boolean negado, BusquedaModel.WhereCondition condicionPrin) {
@@ -1138,42 +1125,45 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
         }
     }
 
-    private void analizarOrPred(Long idTrans, CriteriaBuilder builder, Root from, List<Predicate> ors, Object cd, org.angbyte.model.BusquedaModel.WhereCondition condicion, String nameField) {
-        if (cd != null) {
-            if (cd instanceof String && cd.toString().startsWith("{")) {
-                try {
-                    BusquedaModel.WhereCondition x = (BusquedaModel.WhereCondition) Utilities.toObjectFromJson(cd.toString(), BusquedaModel.WhereCondition.class);
-                    Object o = (x.getComparador() == null) ? Utilities.toObjectFromJson(cd.toString(), HashMap.class) : x;
-                    analizarOrPred(idTrans, builder, from, ors, o, condicion, null);
-                } catch (Exception e) {
-                    LOGGER.log(Level.WARNING, "error al convertir " + e);
-                }
-            } else {
-                HashMap<String, Object> fil = (cd instanceof HashMap) ? (HashMap<String, Object>) cd : (HashMap<String, Object>) Utilities.toObjectFromJson(cd.toString(), HashMap.class);
-                BusquedaModel d = new BusquedaModel();
-                // Aqui se envia hacer la conversion de Map a WhereCondition
-                d.setFilters(fil);
-                List<Predicate> orss = new ArrayList<>(fil.size());
-                fil.entrySet().forEach((Map.Entry<String, Object> entry) -> {
-                    try {
-                        BusquedaModel.WhereCondition b = (BusquedaModel.WhereCondition) Utilities.toObjectFromJson(cd.toString(), BusquedaModel.WhereCondition.class);
-                        for (Object o : b.getValues()) {
-                            if (o.toString().startsWith("{")) {
-                                HashMap<String, Object> cp = new HashMap<>();
-                                cp.put(entry.getKey(), o);
-                                analizarOrPred(idTrans, builder, from, orss, cp, condicion, null);
-                            } else {
-                                orss.add(this.getPredicateField(idTrans, builder, entry.getKey(), this.createJoin(idTrans, entry.getKey(), from), new BusquedaModel.WhereCondition("EQ", Arrays.asList(o)), from, condicion));
-
-                            }
-                        }
-                    } catch (Exception e) {
-                        LOGGER.log(Level.SEVERE, "Value " + entry.getValue(), e);
-                    }
-                });
-                ors.add(builder.or(orss.toArray(new Predicate[]{})));
-            }
+    /**
+     * Convierte un elemento de OR/AND en condición sobre el mismo campo: WhereCondition, mapa o JSON
+     * con comparador/values, o un valor suelto (EQ). Devuelve null si es un mapa de campos.
+     */
+    private BusquedaModel.WhereCondition condicionAnidada(Object cd) {
+        if (cd instanceof BusquedaModel.WhereCondition) {
+            return (BusquedaModel.WhereCondition) cd;
         }
+        Object m = (cd instanceof String && cd.toString().trim().startsWith("{"))
+                ? Utilities.toObjectFromJson(cd, HashMap.class) : cd;
+        if (m instanceof Map) {
+            Map<?, ?> map = (Map<?, ?>) m;
+            if (map.containsKey("comparador") || map.containsKey("values")) {
+                return (BusquedaModel.WhereCondition) Utilities.toObjectFromJson(Utilities.toJson(map), BusquedaModel.WhereCondition.class);
+            }
+            return null;
+        }
+        return new BusquedaModel.WhereCondition(Arrays.asList(cd));
+    }
+
+    /** Mapa de campos dentro de OR/AND ({"campo": condición o valor}): une sus predicados con OR. */
+    private void analizarOrPred(Long idTrans, CriteriaBuilder builder, Root from, List<Predicate> ors, Object cd, org.angbyte.model.BusquedaModel.WhereCondition condicion, String nameField) {
+        if (cd == null) {
+            return;
+        }
+        Map<String, Object> campos = (cd instanceof Map)
+                ? (Map<String, Object>) cd : (Map<String, Object>) Utilities.toObjectFromJson(cd, HashMap.class);
+        List<Predicate> orss = new ArrayList<>(campos.size());
+        for (Map.Entry<String, Object> entry : campos.entrySet()) {
+            String campo = entry.getKey();
+            BusquedaModel.WhereCondition wc = condicionAnidada(entry.getValue());
+            if (wc == null) {
+                throw filtroInvalido(from.getJavaType().getSimpleName(), campo, null, "valor no reconocido " + entry.getValue(), null);
+            }
+            From join = this.createJoin(idTrans, campo, from);
+            orss.add(this.getPredicateField(idTrans, builder, Utilities.getUltimaPosicion(campo, "\\."),
+                    join != null ? join : from, wc, from, condicion));
+        }
+        ors.add(builder.or(orss.toArray(new Predicate[]{})));
     }
 
 
@@ -1280,6 +1270,9 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
             // acabarian viajando al cliente como una lista VACIA, indistinguible de "no hay
             // datos". La excepcion sube para que la capa REST responda 409 con el motivo.
             // Optional.empty() queda reservado para lo que de verdad no tiene resultados.
+            if (e instanceof FiltroInvalidoException) {
+                throw (FiltroInvalidoException) e; // ya registrado en WARNING
+            }
             LOGGER.log(Level.SEVERE, "Error executing dynamic query", e);
             throw e instanceof RuntimeException ? (RuntimeException) e : new IllegalStateException(e.getMessage(), e);
         }
@@ -1359,6 +1352,8 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
             revisarIndiceSiVaLenta(searchCriteria, domainClass, System.currentTimeMillis() - inicioMillis);
             removeTranssaction(idTrans);
             return resultList;
+        } catch (FiltroInvalidoException e) {
+            throw e;
         } catch (Exception e) {
             LOGGER.log(Level.INFO, "Transaccion parametros " + searchCriteria);
             LOGGER.log(Level.SEVERE, "", e);
@@ -1675,8 +1670,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                     }
                     //rws.setId(f.getLong(f.get(datas)));
                 } catch (Exception e) {
-                    LOGGER.log(Level.WARNING, "Error al obtener id " + e.getMessage());
-                    e.printStackTrace();
+                    LOGGER.log(Level.WARNING, "Error al obtener id", e);
                 }
             }
             if (rws.getEstado()) {
@@ -1880,6 +1874,8 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                 return list.get(0);
             }
             return null;
+        } catch (FiltroInvalidoException e) {
+            throw e;
         } catch (Exception e) {
             LOGGER.log(Level.SEVERE, "", e);
             return null;
@@ -1891,13 +1887,11 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
             Long transsaction = getIdTrans();
             EntityType o = getEntityTypeFromCache(busq.getEntity(), transsaction);
             if (o == null) {
-                LOGGER.log(Level.INFO, "(exists) No existe objeto en cache model " + busq.getEntity() + " con parametros " + busq);
-                return false;
+                throw entidadNoEncontrada(busq.getEntity());
             }
             Class domainClass = o.getJavaType();
             if (domainClass == null) {
-                LOGGER.log(Level.INFO, "(exists) No existe objeto " + busq.getEntity() + " con parametros " + busq);
-                return false;
+                throw entidadNoEncontrada(busq.getEntity());
             }
             CriteriaBuilder builder = this.getEntityManager().getCriteriaBuilder();
             CriteriaQuery<Long> countQuery = builder.createQuery(Long.class);
@@ -1940,6 +1934,8 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                 count = 0L;
             }
             return count > 0;
+        } catch (FiltroInvalidoException e) {
+            throw e;
         } catch (Exception e) {
             LOGGER.log(Level.SEVERE, "", e);
             return false;
@@ -2032,8 +2028,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
             Long idTrans = getIdTrans();
             EntityType o = getEntityTypeFromCache(nameClazz, idTrans);
             if (o == null) {
-                LOGGER.log(Level.INFO, "No existe objeto " + nameClazz + " con parametros " + searchCriteria);
-                return null;
+                throw entidadNoEncontrada(nameClazz);
             }
 
             Class domainClass = o.getJavaType();
@@ -2044,16 +2039,17 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
             mapClazzDonm.put(CLASS_TRANSLATION_PREFIX + idTrans, domainClass);
             joinMappings.put(idTrans, mapClazzDonm);
             if (domainClass == null) {
-                LOGGER.log(Level.INFO, "No existe objeto " + nameClazz + " con parametros " + searchCriteria);
-                return null;
+                throw entidadNoEncontrada(nameClazz);
             }
             CriteriaBuilder builder = this.getEntityManager().getCriteriaBuilder();
             count = countData(searchCriteria, builder, domainClass, idTrans);
 
             Utilities.logs(this, "Registros encontrados", count);
             removeTranssaction(idTrans);
+        } catch (FiltroInvalidoException e) {
+            throw e;
         } catch (Exception e) {
-            e.printStackTrace();
+            LOGGER.log(Level.SEVERE, "count " + nameClazz, e);
         }
         return count;
     }

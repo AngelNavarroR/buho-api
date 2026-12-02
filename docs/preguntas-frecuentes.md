@@ -12,7 +12,9 @@ title: Preguntas frecuentes
 
 `/findBy` y `/findBy/page` responden **409** cuando la consulta falla (campo inexistente, tipo que no se puede
 convertir, tiempo agotado). El motivo viene en la cabecera `error` y el detalle completo en el log de la aplicación.
-`/save/...` y `/eliminar/...` responden 409 sin cabecera; revise el log.
+`/findBy/count` y `/findBy/exists` también responden 409 con la cabecera cuando un filtro es inválido (desde 1.0.21;
+antes el filtro se descartaba y salían todas las filas); ante otros errores responden `0` / `false` y el detalle va al
+log. `/save/...` y `/eliminar/...` responden 409 sin cabecera; revise el log.
 
 ## La entidad «no existe»
 

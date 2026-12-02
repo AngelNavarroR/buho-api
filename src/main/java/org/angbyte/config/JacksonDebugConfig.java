@@ -9,8 +9,13 @@ import com.fasterxml.jackson.databind.deser.DeserializationProblemHandler;
 import jakarta.annotation.PostConstruct;
 import org.springframework.stereotype.Component;
 
+import java.util.logging.Level;
+import java.util.logging.Logger;
+
 @Component
 public class JacksonDebugConfig {
+
+    private static final Logger LOG = Logger.getLogger(JacksonDebugConfig.class.getName());
 
     @PostConstruct
     public void debugJackson() {
@@ -25,7 +30,7 @@ public class JacksonDebugConfig {
                                                  JsonDeserializer<?> deserializer,
                                                  Object beanOrClass,
                                                  String propertyName) {
-                System.err.println("Propiedad problemática: " + propertyName + " en " + beanOrClass.getClass().getName());
+                LOG.log(Level.WARNING, "Propiedad problemática: " + propertyName + " en " + beanOrClass.getClass().getName());
                 return true;
             }
         });

@@ -43,14 +43,14 @@ Maven:
 <dependency>
     <groupId>io.github.angelnavarror</groupId>
     <artifactId>buho-api</artifactId>
-    <version>1.0.20</version>
+    <version>1.0.21</version>
 </dependency>
 ```
 
 Gradle:
 
 ```groovy
-implementation 'io.github.angelnavarror:buho-api:1.0.20'
+implementation 'io.github.angelnavarror:buho-api:1.0.21'
 ```
 
 No hace falta `@ComponentScan`: la autoconfiguración registra los endpoints en `/filters` (cambie la ruta con
@@ -250,7 +250,7 @@ Patrocinadores — Empresas:
 
 ## Versiones
 
-Última: **1.0.20** (2026-12-02). Cambios de cada versión en [CHANGELOG.md](CHANGELOG.md); cambios con impacto al
+Última: **1.0.21** (2026-12-02). Cambios de cada versión en [CHANGELOG.md](CHANGELOG.md); cambios con impacto al
 actualizar en [Migración](https://angelnavarror.github.io/buho-api/migracion.html).
 
 ## Licencia

@@ -515,30 +515,10 @@ public class BusquedaModel implements Serializable {
             } catch (Exception ignore) {
             }
 
-            // 2) LocalDateTime con parsers configurados
-            for (DateTimeFormatter f : DATE_TIME_SETTINGS.localDateTimeParsers) {
-                try {
-                    LocalDateTime ldt = LocalDateTime.parse(s, f);
-                    ZonedDateTime zdt = ldt.atZone(DATE_TIME_SETTINGS.zoneId);
-                    return Date.from(zdt.toInstant());
-                } catch (Exception ignore) {
-                }
-            }
-
-            // 3) LocalDate con parsers configurados
-            for (DateTimeFormatter f : DATE_TIME_SETTINGS.localDateParsers) {
-                try {
-                    LocalDate ld = LocalDate.parse(s, f);
-                    // Si es BETWEEN y es el segundo valor y está habilitado: fin de día
-                    boolean endOfDay = getComparatorOp() == ComparatorOp.BETWEEN
-                                       && indexInValues == 1
-                                       && DATE_TIME_SETTINGS.endOfDayOnBetweenUpperBound;
-                    ZonedDateTime zdt = endOfDay
-                            ? ld.atTime(LocalTime.MAX).atZone(DATE_TIME_SETTINGS.zoneId)
-                            : ld.atStartOfDay(DATE_TIME_SETTINGS.zoneId);
-                    return Date.from(zdt.toInstant());
-                } catch (Exception ignore) {
-                }
+            // 2) y 3) LocalDateTime / LocalDate con parsers configurados
+            ZonedDateTime local = tryParseLocalAtZone(s, indexInValues);
+            if (local != null) {
+                return Date.from(local.toInstant());
             }
 
             // 4) Legado por compatibilidad
@@ -549,6 +529,45 @@ public class BusquedaModel implements Serializable {
             }
 
             return null;
+        }
+
+        /**
+         * Lee el texto con los formatos de LocalDateTime y luego de LocalDate, en la zona configurada.
+         * Una fecha sola es el inicio del día, o el fin del día si es el tope de un BETWEEN.
+         * Devuelve null si ningún formato aplica.
+         */
+        private ZonedDateTime tryParseLocalAtZone(String s, int indexInValues) {
+            for (DateTimeFormatter f : DATE_TIME_SETTINGS.localDateTimeParsers) {
+                try {
+                    return LocalDateTime.parse(s, f).atZone(DATE_TIME_SETTINGS.zoneId);
+                } catch (DateTimeException e) {
+                    LOG.log(Level.FINEST, "'" + s + "' no es LocalDateTime con " + f);
+                }
+            }
+            for (DateTimeFormatter f : DATE_TIME_SETTINGS.localDateParsers) {
+                try {
+                    LocalDate ld = LocalDate.parse(s, f);
+                    boolean endOfDay = getComparatorOp() == ComparatorOp.BETWEEN
+                                       && indexInValues == 1
+                                       && DATE_TIME_SETTINGS.endOfDayOnBetweenUpperBound;
+                    return endOfDay
+                            ? ld.atTime(LocalTime.MAX).atZone(DATE_TIME_SETTINGS.zoneId)
+                            : ld.atStartOfDay(DATE_TIME_SETTINGS.zoneId);
+                } catch (DateTimeException e) {
+                    LOG.log(Level.FINEST, "'" + s + "' no es LocalDate con " + f);
+                }
+            }
+            return null;
+        }
+
+        /** ISO con zona u offset; si no, los formatos locales en la zona configurada. Null si no se pudo. */
+        private ZonedDateTime tryParseZoned(String s, int indexInValues) {
+            try {
+                return ZonedDateTime.parse(s);
+            } catch (DateTimeException e) {
+                LOG.log(Level.FINEST, "'" + s + "' no es ISO con zona");
+            }
+            return tryParseLocalAtZone(s, indexInValues);
         }
 
         @JsonIgnore
@@ -630,8 +649,14 @@ public class BusquedaModel implements Serializable {
                         continue;
                     }
 
-                    if (fieldType.equals(OffsetDateTime.class)) {
-                        list.add(OffsetDateTime.parse(s));
+                    // Con zona: ISO con offset, o los formatos de LocalDateTime/LocalDate en la zona configurada.
+                    if (fieldType.equals(OffsetDateTime.class) || fieldType.equals(ZonedDateTime.class)) {
+                        ZonedDateTime zdt = tryParseZoned(s, i);
+                        if (zdt == null) {
+                            list.add(value); // fallback si no parseó
+                        } else {
+                            list.add(fieldType.equals(OffsetDateTime.class) ? zdt.toOffsetDateTime() : zdt);
+                        }
                         continue;
                     }
 
@@ -640,7 +665,8 @@ public class BusquedaModel implements Serializable {
                             long epoch = Long.parseLong(s);
                             list.add(Instant.ofEpochMilli(epoch));
                         } catch (NumberFormatException nfe) {
-                            list.add(Instant.parse(s));
+                            ZonedDateTime zdt = tryParseZoned(s, i);
+                            list.add(zdt != null ? zdt.toInstant() : value);
                         }
                         continue;
                     }
