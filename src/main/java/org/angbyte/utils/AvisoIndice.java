@@ -116,14 +116,14 @@ public final class AvisoIndice {
      * Igual que el anterior, pero sabiendo ADEMAS por que valor se filtra cada columna de igualdad.
      *
      * <p><b>Por que importa el valor.</b> Con el se puede proponer un indice <b>parcial</b>
-     * ({@code ... WHERE estado = 'PRE_EMISION'}) en lugar de uno compuesto. La diferencia no esta
+     * ({@code ... WHERE estado = 'PENDIENTE'}) en lugar de uno compuesto. La diferencia no esta
      * en la lectura —las dos formas resuelven la misma consulta— sino en <b>lo que cuesta
      * mantenerlo</b>: un indice se paga en cada insert, update y delete de la tabla. Medido en
-     * {@code tesoreria.liquidacion} (11,9 M de filas):
+     * {@code ventas.pedido} (11,9 M de filas):
      *
      * <pre>
      *   (estado, fecha_creacion, id)                    768 MB - lo toca CUALQUIER fila que entre
-     *   (fecha_creacion) WHERE estado = 'PRE_EMISION'    16 kB - solo las filas que casan
+     *   (fecha_creacion) WHERE estado = 'PENDIENTE'      16 kB - solo las filas que casan
      * </pre>
      *
      * <p><b>Contrapartida honesta:</b> el parcial sirve solo para ESE valor. Si la pantalla filtra
@@ -270,7 +270,7 @@ public final class AvisoIndice {
      * con los valores que se estan buscando.
      *
      * <p>Se compara sobre el texto de {@code pg_indexes.indexdef}, que Postgres normaliza asi:
-     * {@code WHERE ((estado)::text = 'PRE_EMISION'::text)}. Por eso se busca el nombre de la
+     * {@code WHERE ((estado)::text = 'PENDIENTE'::text)}. Por eso se busca el nombre de la
      * columna y el valor entrecomillado, sin analizar la expresion: basta para no repetir un aviso
      * ya atendido, y un falso negativo solo cuesta un aviso de mas.
      */

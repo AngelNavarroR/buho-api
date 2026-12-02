@@ -1,0 +1,47 @@
+name: Mejora
+description: Proponer una función nueva o un cambio en una existente.
+title: "[Mejora] "
+labels: ["mejora"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describa el caso de uso con datos de ejemplo, sin datos reales de clientes ni nombres de su organización.
+  - type: textarea
+    id: problema
+    attributes:
+      label: Problema o caso de uso
+      description: Qué necesita hacer y por qué hoy no se puede o cuesta.
+    validations:
+      required: true
+  - type: textarea
+    id: propuesta
+    attributes:
+      label: Propuesta
+      description: Cómo le gustaría usarlo (JSON, propiedad buho.* o API Java).
+    validations:
+      required: true
+  - type: textarea
+    id: alternativas
+    attributes:
+      label: Alternativas consideradas
+  - type: dropdown
+    id: area
+    attributes:
+      label: Área
+      options:
+        - Búsqueda, filtros y paginación
+        - Guardar y eliminar
+        - Seguridad JWT
+        - Cliente de búsqueda remota
+        - Caché e índices
+        - Documentación
+        - Otra
+    validations:
+      required: true
+  - type: checkboxes
+    id: aporte
+    attributes:
+      label: Aporte
+      options:
+        - label: Puedo enviar un pull request con el cambio.

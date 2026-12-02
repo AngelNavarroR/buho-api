@@ -31,6 +31,8 @@ import java.util.logging.Logger;
  */
 public class BusquedaModel implements Serializable {
 
+    private static final Logger LOGGER = Logger.getLogger(BusquedaModel.class.getName());
+
     private String entity;
     private Map<String, String> orders;
     private Map<String, Object> filters;
@@ -107,7 +109,7 @@ public class BusquedaModel implements Serializable {
                             return value;
                         }
                     } catch (Exception c) {
-                        System.out.println("Error al extraer js desde Map key " + key + " vallue " + value + "-nValue " + value + " is map " + (value instanceof Map) + " cond " + cond);
+                        LOGGER.log(Level.WARNING, "Error al extraer js desde Map key " + key + " vallue " + value + "-nValue " + value + " is map " + (value instanceof Map) + " cond " + cond);
                         return value;
                     }
                 } else if (value.toString().startsWith("{") && value.toString().endsWith("}")) {
@@ -118,7 +120,7 @@ public class BusquedaModel implements Serializable {
                             return cond;
                         }
                     } catch (Exception c) {
-                        System.out.println("Error al extraer js key " + key + " vallue " + value);
+                        LOGGER.log(Level.WARNING, "Error al extraer js key " + key + " vallue " + value);
                     }
                 }
                 return value;

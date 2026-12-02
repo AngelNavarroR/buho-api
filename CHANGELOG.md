@@ -3,6 +3,30 @@
 Cambios de cada versión publicada en Maven Central (`io.github.angelnavarror:buho-api`), de la más nueva a la más
 vieja. Las versiones anteriores a 1.0.16 se reconstruyeron comparando las fuentes publicadas de cada versión.
 
+## 1.0.20 (2026-12-02)
+
+### Corregido
+- La aplicación que usa la librería ya puede declarar sus propios `JpaRepository`: se quita
+  `@EnableJpaRepositories(basePackages = "org.angbyte.repositories")` de `BuhoAutoConfiguration`, que desactivaba
+  la autoconfiguración de repositorios de Spring Boot (el arranque fallaba con «required a bean of type ... that
+  could not be found»). `BuhoPersistable` se sigue registrando como `@Bean`.
+- El conteo de `findBy/page` solo consulta `pg_stat_user_tables` cuando el dialecto es PostgreSQL (se detecta una
+  vez); en H2 u otras bases hace el `COUNT` directo y ya no deja `ERROR ... Table "PG_STAT_USER_TABLES" not found`
+  en el log.
+- Comparadores `GE` y `LE` (y `WhereCondition.gte()`): se tomaban como igualdad; ahora equivalen a `GTE`/`>=` y
+  `LTE`/`<=`.
+- Validación `<` de `GuardarModel`: fallaba con valores menores o iguales a 0, igual que `>`; ahora falla con valores
+  mayores o iguales a 0 (exige menor que 0).
+- `resolverDto` en `findAllDynamic` busca los `@Mapper` entre los beans de Spring, como `findAllDinamic`, en lugar de
+  escanear un paquete fijo.
+
+### Cambiado
+- Sin `System.out`: las trazas van al logger de cada clase (debug/FINE) y los errores de conversión como aviso
+  (WARNING).
+- Javadoc, comentarios y tests con nombres de ejemplo neutros; se retira `src/site/asciidoc/manual-usuario.adoc`, que
+  el build no usaba.
+- `pom.xml`: `url` y `scm` apuntan a `https://github.com/AngelNavarroR/buho-api`.
+
 ## 1.0.19 (2026-12-02)
 
 ### Añadido

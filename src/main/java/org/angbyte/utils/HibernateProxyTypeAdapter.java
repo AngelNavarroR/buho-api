@@ -10,8 +10,12 @@ import org.hibernate.Hibernate;
 import org.hibernate.proxy.HibernateProxy;
 
 import java.io.IOException;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 public class HibernateProxyTypeAdapter extends TypeAdapter<HibernateProxy> {
+
+    private static final Logger LOG = Logger.getLogger(HibernateProxyTypeAdapter.class.getName());
 
     public static final TypeAdapterFactory FACTORY = new TypeAdapterFactory() {
         @Override
@@ -45,7 +49,7 @@ public class HibernateProxyTypeAdapter extends TypeAdapter<HibernateProxy> {
             Object unproxiedValue = value.getHibernateLazyInitializer().getImplementation();
             delegate.write(out, unproxiedValue);
         } catch (Exception e) {
-            System.out.println("Error el inicializar proxy " + e);
+            LOG.log(Level.WARNING, "Error el inicializar proxy " + e);
         }
     }
 }

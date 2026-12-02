@@ -85,7 +85,7 @@ public class Utilities {
                 }.getType();
                 finalParentClazz = json.getClass();
             }
-            System.out.println("-> " + finalParentClazz);
+            LOG.log(Level.FINE, "-> " + finalParentClazz);
             Class finalParentClazz1 = finalParentClazz;
             builder.enableComplexMapKeySerialization().setDateFormat("yyyy-MM-dd HH:mm:ss").excludeFieldsWithModifiers(Modifier.STATIC).setObjectToNumberStrategy(ToNumberPolicy.LAZILY_PARSED_NUMBER).registerTypeAdapterFactory(HibernateProxyTypeAdapter.FACTORY).setExclusionStrategies(new ExclusionStrategy() {
                 private Class clazz;

@@ -1,0 +1,36 @@
+server:
+  port: ${PORT:8089}
+
+spring:
+  datasource:
+    url: jdbc:h2:mem:tienda;DB_CLOSE_DELAY=-1
+    username: sa
+    password: ""
+  jpa:
+    hibernate:
+      ddl-auto: create-drop   # solo para el ejemplo en memoria
+    open-in-view: false
+    defer-datasource-initialization: true   # data.sql corre después de crear las tablas
+  sql:
+    init:
+      mode: always
+
+buho:
+  path: /filters        # los endpoints quedan en /filters/findBy, /filters/findBy/page, ...
+  debug: false
+
+---
+# Perfil "seguridad": exige un JWT HS256 en Authorization: Bearer <token>.
+# La clave por defecto es SOLO DE DEMO; en un despliegue real va en la variable BUHO_JWT_CLAVE.
+spring:
+  config:
+    activate:
+      on-profile: seguridad
+
+buho:
+  seguridad:
+    exigir-token: true
+    jwt:
+      secret: ${BUHO_JWT_CLAVE:cambia-esta-clave-de-demo-de-32-bytes-min}
+      codificacion-clave: TEXTO
+      algoritmos: HS256

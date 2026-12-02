@@ -5,6 +5,8 @@ import jakarta.persistence.criteria.*;
 import jakarta.persistence.metamodel.EntityType;
 import org.angbyte.config.BuhoProperties;
 import org.angbyte.model.BusquedaModel;
+import org.angbyte.model.GuardarModel;
+import org.angbyte.model.Respuesta;
 import org.angbyte.utils.BuhoCache;
 import org.junit.jupiter.api.*;
 import org.springframework.util.LinkedMultiValueMap;
@@ -12,6 +14,7 @@ import org.springframework.util.MultiValueMap;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.math.BigDecimal;
 import java.util.*;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -259,6 +262,69 @@ class BuhoPersistableImplTest {
         assertEquals(1, page.size(), "La página debe traer 1 fila (pageSize=1)");
         assertEquals("2", headers.getFirst("rootSize"),
                 "Página llena -> rootSize debe ser el TOTAL real (2), no first+size (1)");
+    }
+
+    private List<String> clavesPredio(BuhoPersistableImpl<Object> repo, BusquedaModel.WhereCondition wc) throws Exception {
+        BusquedaModel model = BusquedaModel.builder("Predio").where("claveCat", wc).first(0).pageSize(50).build();
+        List<String> claves = new ArrayList<>();
+        for (Object o : repo.findAllDinamic(model)) {
+            claves.add(((Predio) o).getClaveCat());
+        }
+        Collections.sort(claves);
+        return claves;
+    }
+
+    @Test
+    @DisplayName("COMPARADORES: GE/LE y gte() equivalen a GTE/LTE, no a igualdad")
+    void testComparadoresGeLe() throws Exception {
+        BuhoPersistableImpl<Object> repo = newRepo();
+        // Valor entre las dos claves: la igualdad da 0, >= da solo p2 y <= da solo p1.
+        String medio = "10010111009023500000000";
+        List<String> soloP2 = List.of("10010111009024000000000");
+        List<String> soloP1 = List.of("10010111009023000000000");
+        assertEquals(List.of(), clavesPredio(repo, new BusquedaModel.WhereCondition("EQ", List.of(medio))));
+        for (String op : List.of("GE", "GTE", ">=")) {
+            assertEquals(soloP2, clavesPredio(repo, new BusquedaModel.WhereCondition(op, List.of(medio))), op);
+        }
+        for (String op : List.of("LE", "LTE", "<=")) {
+            assertEquals(soloP1, clavesPredio(repo, new BusquedaModel.WhereCondition(op, List.of(medio))), op);
+        }
+        assertEquals(soloP2, clavesPredio(repo, BusquedaModel.WhereCondition.gte(medio)), "gte()");
+        // Borde: el valor exacto entra en >= y en <=
+        assertEquals(soloP1, clavesPredio(repo, new BusquedaModel.WhereCondition("LE", List.of(soloP1.get(0)))));
+        assertEquals(soloP2, clavesPredio(repo, BusquedaModel.WhereCondition.gte(soloP2.get(0))));
+    }
+
+    /** Objeto simple para probar las validaciones de guardado. */
+    static class ConMonto {
+        BigDecimal monto;
+
+        ConMonto(String monto) {
+            this.monto = new BigDecimal(monto);
+        }
+    }
+
+    private boolean valida(BuhoPersistableImpl<Object> repo, String accion, String monto) throws Exception {
+        GuardarModel.Validacion v = new GuardarModel.Validacion();
+        v.setDescripcionCampo("Monto");
+        v.setAcciones(List.of(accion));
+        GuardarModel model = new GuardarModel("ConMonto");
+        model.setValidaciones(Map.of("monto", v));
+        return (boolean) invokePrivate(repo, "processValidations",
+                new Class<?>[]{Respuesta.class, Object.class, GuardarModel.class},
+                new Respuesta(), new ConMonto(monto), model);
+    }
+
+    @Test
+    @DisplayName("VALIDACIONES: '>' exige mayor que 0 y '<' exige menor que 0")
+    void testValidacionMayorYMenorQueCero() throws Exception {
+        BuhoPersistableImpl<Object> repo = newRepo();
+        assertTrue(valida(repo, ">", "5"));
+        assertFalse(valida(repo, ">", "0"));
+        assertFalse(valida(repo, ">", "-5"));
+        assertTrue(valida(repo, "<", "-5"));
+        assertFalse(valida(repo, "<", "0"));
+        assertFalse(valida(repo, "<", "5"));
     }
 
     @Test

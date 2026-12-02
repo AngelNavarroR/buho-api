@@ -13,12 +13,12 @@
 
     <groupId>io.github.angelnavarror</groupId>
     <artifactId>buho-api</artifactId>
-    <version>1.0.19</version>
+    <version>1.0.20</version>
     <packaging>jar</packaging>
 
     <name>Buho api</name>
     <description>Permite realizar consultas usando JPA pasando el nombre de la entidad, devuelve un json los campos de la entidad.</description>
-    <url>https://github.com/AngelNavarroR/jpa-busqueda-api</url>
+    <url>https://github.com/AngelNavarroR/buho-api</url>
 
     <licenses>
         <license>
@@ -35,9 +35,9 @@
     </developers>
 
     <scm>
-        <connection>scm:git:https://github.com/AngelNavarroR/jpa-busqueda-api.git</connection>
-        <developerConnection>scm:git:https://github.com/AngelNavarroR/jpa-busqueda-api.git</developerConnection>
-        <url>https://github.com/AngelNavarroR/jpa-busqueda-api</url>
+        <connection>scm:git:https://github.com/AngelNavarroR/buho-api.git</connection>
+        <developerConnection>scm:git:https://github.com/AngelNavarroR/buho-api.git</developerConnection>
+        <url>https://github.com/AngelNavarroR/buho-api</url>
     </scm>
 
     <properties>

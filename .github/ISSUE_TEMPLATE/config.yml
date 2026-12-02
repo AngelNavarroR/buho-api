@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentación
+    url: https://angelnavarror.github.io/buho-api/
+    about: Guía, referencia de filtros, configuración y preguntas frecuentes.
+  - name: Reportar una vulnerabilidad
+    url: https://github.com/AngelNavarroR/buho-api/security/advisories/new
+    about: Las vulnerabilidades se reportan en privado, no en un issue público.

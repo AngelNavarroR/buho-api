@@ -18,12 +18,11 @@ import org.angbyte.utils.Messages;
 import org.angbyte.utils.Utilities;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.hibernate.Hibernate;
+import org.hibernate.dialect.PostgreSQLDialect;
+import org.hibernate.engine.spi.SessionFactoryImplementor;
 import org.mapstruct.Mapper;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.context.ApplicationContext;
-import org.springframework.context.annotation.ClassPathScanningCandidateComponentProvider;
-import org.springframework.core.type.filter.AnnotationTypeFilter;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.MultiValueMap;
@@ -62,6 +61,8 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
      * la entrada de forma natural, así que el lazy aprovecha el cache sin polling ni socket.
      */
     private final Map<String, long[]> countCache = new java.util.concurrent.ConcurrentHashMap<>();
+    /** true si la base es PostgreSQL; null hasta el primer conteo. */
+    private volatile Boolean esPostgres;
     private Map<Long, Map<String, Object>> joinMappings;
     @Autowired
     private ApplicationContext applicationContext;
@@ -388,7 +389,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                             for (Method m : aClass.getMethods()) {
                                 Class<?>[] types = m.getParameterTypes();
                                 if ("toDto".equals(m.getName()) && types.length > 0 && types[0].equals(List.class)) {
-                                    System.out.println(aClass.getSimpleName() + " Encontrado " + m);
+                                    LOGGER.log(Level.FINE, aClass.getSimpleName() + " Encontrado " + m);
                                     return (List) m.invoke(instance, tuples);
                                 }
                             }
@@ -655,7 +656,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                             try {
                                 path = join.get(nameField);
                             } catch (Exception v) {
-                                System.out.println(v.getMessage());
+                                LOGGER.log(Level.WARNING, String.valueOf(v.getMessage()));
                             }
                             if (path != null) {
                                 c[count_] = path;
@@ -774,7 +775,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
             }
             Utilities.logs(this, "Predicates agregados al query 0");
         } catch (Exception e) {
-            System.out.println("BusquedaDinamica " + filtros);
+            LOGGER.log(Level.FINE, "BusquedaDinamica " + filtros);
             LOGGER.log(Level.SEVERE, "", e);
         }
         return null;
@@ -799,7 +800,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
             Expression path = null;
             if (!nameField.equalsIgnoreCase("SELECTCASE")) {
                 if (o == null) {
-                    System.out.println(clazzNameJoin + " No se encontro referencia a " + nameField);
+                    LOGGER.log(Level.WARNING, clazzNameJoin + " No se encontro referencia a " + nameField);
                     return null;
                 }
                 metaField = o.getAttribute(nameField);
@@ -894,6 +895,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                         return builder.lessThan(path, (Comparable) value);
                     }
                 case "LTE":
+                case "LE":
                 case "<=":
                     Object value1 = condicion.getValuesCast(metaField.getJavaType()).get(0);
                     if (value1 instanceof Comparable) {
@@ -906,9 +908,9 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                         return builder.greaterThan(path, (Comparable) value2);
                     }
                 case "GTE":
+                case "GE":
                 case ">=":
                     Object value3 = condicion.getValuesCast(metaField.getJavaType()).get(0);
-//                    System.out.println("--> " + value3 + " --> " + metaField.getJavaType());
                     if (value3 instanceof Comparable) {
                         return builder.greaterThanOrEqualTo(path, (Comparable) value3);
                     }
@@ -983,7 +985,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                     }
                     return builder.isTrue(when.as(Boolean.class));
                 case "OR":
-                    System.out.println("Ingreso al OR values " + condicion.getValues());
+                    LOGGER.log(Level.FINE, "Ingreso al OR values " + condicion.getValues());
                     List<Predicate> ors = new ArrayList<>(condicion.getValues().size());
                     for (Object cd : condicion.getValues()) {
                         BusquedaModel.WhereCondition v = null;
@@ -994,7 +996,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                             } else if (cd instanceof Map) {
                                 val = (Map) cd;
                             } else {
-                                System.out.println("Or values no es BusquedaDinamica.WhereCondition ni  Map " + cd);
+                                LOGGER.log(Level.FINE, "Or values no es BusquedaDinamica.WhereCondition ni  Map " + cd);
                                 if (!cd.toString().startsWith("{")) {
 //                                    v = new BusquedaDinamica.WhereCondition("AND", Arrays.asList(cd));
                                 } else {
@@ -1002,7 +1004,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                                 }
                             }
                         } catch (Exception e) {
-                            System.out.println("No es js " + e.getMessage());
+                            LOGGER.log(Level.WARNING, "No es js " + e.getMessage());
                             v = new BusquedaModel.WhereCondition(null, null);
                         }
                         if ((v == null || v.getComparador() == null) && val != null) {
@@ -1027,7 +1029,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                                     v = (BusquedaModel.WhereCondition) Utilities.toObjectFromJson(cd.toString(), BusquedaModel.WhereCondition.class);
                                 }
                             } catch (Exception e) {
-                                System.out.println("No es js " + e.getMessage());
+                                LOGGER.log(Level.WARNING, "No es js " + e.getMessage());
                                 v = new BusquedaModel.WhereCondition(null, null);
                             }
                             if (v.getComparador() == null && cd.toString().startsWith("{")) {
@@ -1073,7 +1075,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                     }
             }
         } catch (Exception e) {
-            System.out.println("----->entityModel " + (ENTITY_PREFIX + clazzNameJoin) + " nameField " + nameField + " condicion " + condicion);
+            LOGGER.log(Level.FINE, "----->entityModel " + (ENTITY_PREFIX + clazzNameJoin) + " nameField " + nameField + " condicion " + condicion);
             LOGGER.log(Level.SEVERE, "entityModel", e);
             return null;
         }
@@ -1144,7 +1146,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                     Object o = (x.getComparador() == null) ? Utilities.toObjectFromJson(cd.toString(), HashMap.class) : x;
                     analizarOrPred(idTrans, builder, from, ors, o, condicion, null);
                 } catch (Exception e) {
-                    System.out.println("error al convertir " + e);
+                    LOGGER.log(Level.WARNING, "error al convertir " + e);
                 }
             } else {
                 HashMap<String, Object> fil = (cd instanceof HashMap) ? (HashMap<String, Object>) cd : (HashMap<String, Object>) Utilities.toObjectFromJson(cd.toString(), HashMap.class);
@@ -1251,19 +1253,20 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
             removeTranssaction(transactionId);
 
             List resultList = getList(searchCriteria, isMultiColumnQuery, query);
-            if (Boolean.TRUE.equals(searchCriteria.getResolverDto())) {
-                ClassPathScanningCandidateComponentProvider scanner = new ClassPathScanningCandidateComponentProvider(true);
-                scanner.addIncludeFilter(new AnnotationTypeFilter(Mapper.class));
-                for (BeanDefinition bd : scanner.findCandidateComponents("org.ventanilla.interna.mappers")) {
-                    Class aClass = Class.forName(bd.getBeanClassName());
-                    String classMapper = searchCriteria.getEntity() + "Mapper";
+            if (Boolean.TRUE.equals(searchCriteria.getResolverDto()) && applicationContext != null) {
+                // Mappers @Mapper registrados como beans de Spring
+                String classMapper = searchCriteria.getEntity() + "Mapper";
+                for (Object instance : applicationContext.getBeansWithAnnotation(Mapper.class).values()) {
+                    Class<?> aClass = instance.getClass();
+                    if (aClass.getName().contains("$$")) {
+                        aClass = aClass.getSuperclass();
+                    }
                     if (aClass.getSimpleName().startsWith(classMapper)) {
-                        Object instance = aClass.newInstance();
                         Method[] method = aClass.getMethods();
                         for (Method m : method) {
                             Class<?>[] types = m.getParameterTypes();
-                            if ("toDto".equals(m.getName()) && types[0].equals(List.class)) {
-                                System.out.println(aClass.getSimpleName() + " Encontrado " + m + " Lista toDto: " + (resultList == null ? "0" : resultList.size()));
+                            if ("toDto".equals(m.getName()) && types.length > 0 && types[0].equals(List.class)) {
+                                LOGGER.log(Level.FINE, aClass.getSimpleName() + " Encontrado " + m + " Lista toDto: " + (resultList == null ? "0" : resultList.size()));
                                 List rsdto = (List) m.invoke(instance, resultList);
                                 return Optional.ofNullable(rsdto);
                             }
@@ -1429,7 +1432,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
             if (!noSargables.isEmpty()) {
                 // Con upper()/trim() encima de la columna NINGUN indice sobre ella puede usarse, ni
                 // el compuesto ni el parcial: proponer uno seria mandar a crear algo que no se va a
-                // usar. Medido en tesoreria.liquidacion (11,9 M): trim(upper(estado))=? tarda
+                // usar. Medido en ventas.pedido (11,9 M): trim(upper(estado))=? tarda
                 // 15.614 ms y estado=? tarda 0,159 ms, con el mismo indice disponible. Asi que aqui
                 // lo que sobra no es el indice, es el upper/trim.
                 LOGGER.log(Level.WARNING,
@@ -1499,6 +1502,9 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
      * puede determinar de forma fiable (no-Postgres, permisos, sin stats o nombre ambiguo).
      */
     protected long changeToken(Class domainClass) {
+        if (!esPostgres()) {
+            return -1L;
+        }
         try {
             Table t = (Table) domainClass.getAnnotation(Table.class);
             String table = (t != null && t.name() != null && !t.name().isEmpty())
@@ -1519,8 +1525,27 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
             }
             return ((Number) rows.get(0)).longValue();
         } catch (Exception e) {
+            LOGGER.log(Level.FINE, "Sin token de cambio para " + domainClass.getSimpleName() + ", se cuenta directo", e);
             return -1L;
         }
+    }
+
+    /**
+     * Indica si la base es PostgreSQL, según el dialecto de Hibernate. Se calcula una vez.
+     */
+    private boolean esPostgres() {
+        Boolean pg = esPostgres;
+        if (pg == null) {
+            try {
+                pg = getEntityManager().getEntityManagerFactory().unwrap(SessionFactoryImplementor.class)
+                        .getJdbcServices().getDialect() instanceof PostgreSQLDialect;
+            } catch (Exception e) {
+                LOGGER.log(Level.WARNING, "No se pudo detectar el dialecto; el conteo no usa token de cambio", e);
+                pg = Boolean.FALSE;
+            }
+            esPostgres = pg;
+        }
+        return pg;
     }
 
     /**
@@ -1568,31 +1593,31 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
             EntityType o = getEntityTypeFromCache(model.getEntity(), transsaction);
             if (o == null) {
                 msg += "No existe objeto " + model.getEntity() + " con parametros " + model.getEntity() + "\n";
-                System.out.println(model);
+                LOGGER.log(Level.FINE, String.valueOf(model));
                 return rws;
             }
             Class entityClass = o.getJavaType();
             if (entityClass == null) {
                 msg += "No existe objeto " + model.getEntity() + " con parametros " + model.getEntity() + "\n";
-                System.out.println(model);
+                LOGGER.log(Level.FINE, String.valueOf(model));
                 return rws;
             }
             if (model.getData() == null) {
                 msg += "No existe información a guardar.\n";
-                System.out.println(model);
+                LOGGER.log(Level.FINE, String.valueOf(model));
                 return rws;
             }
             if (model.getData().startsWith("[")) {
                 array = true;
                 Object x = Array.newInstance(entityClass, 1);
-                System.out.println("Nueva instancia " + x.getClass());
+                LOGGER.log(Level.FINE, "Nueva instancia " + x.getClass());
                 entityClass = x.getClass();
             }
             rws.setMensaje(msg);
             List d = new ArrayList();
             if (array) {
                 Object[] ao = (Object[]) Utilities.toObjectFromJson(model.getData(), entityClass);
-                System.out.println(Arrays.toString(ao));
+                LOGGER.log(Level.FINE, Arrays.toString(ao));
                 d.addAll(Arrays.asList(ao));
             } else {
                 d.add(Utilities.toObjectFromJson(model.getData(), entityClass));
@@ -1602,7 +1627,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
             List rs = new ArrayList();
             for (Object entity : d) {
                 boolean ok = this.processValidations(rws, entity, model);
-                System.out.println("Guardar " + ok);
+                LOGGER.log(Level.FINE, "Guardar " + ok);
                 if (ok) {
                     SingularAttribute id = o.getDeclaredId(o.getIdType().getJavaType());
                     Field field = entity.getClass().getDeclaredField(id.getName());
@@ -1614,7 +1639,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                         try {
                             this.getEntityManager().merge(entity);
                         } catch (Exception e) {
-                            System.out.println("Error al refrescar " + e.getMessage());
+                            LOGGER.log(Level.WARNING, "Error al refrescar " + e.getMessage());
                         }
                     } else {
                         this.getEntityManager().merge(entity);
@@ -1631,7 +1656,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                 try {
                     rws.setData(Utilities.toJson(rs));
                 } catch (Exception e) {
-                    System.out.println("Error al convertir save(GuardarModel model) " + e.getMessage());
+                    LOGGER.log(Level.WARNING, "Error al convertir save(GuardarModel model) " + e.getMessage());
                 }
             }
             if (datas != null) {
@@ -1644,13 +1669,13 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                             Long idParse = Long.valueOf(idVal.toString());
                             rws.setId(idParse);
                         } catch (NumberFormatException e) {
-                            System.out.println("ID no numérico: " + idVal);
+                            LOGGER.log(Level.WARNING, "ID no numérico: " + idVal);
                             rws.setInfo(idVal.toString());
                         }
                     }
                     //rws.setId(f.getLong(f.get(datas)));
                 } catch (Exception e) {
-                    System.out.println("Error al obtener id " + e.getMessage());
+                    LOGGER.log(Level.WARNING, "Error al obtener id " + e.getMessage());
                     e.printStackTrace();
                 }
             }
@@ -1661,7 +1686,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                 rws.setEstado(false);
 //                rws.setMensaje(Mensajes.DATOS_NO_GUARDADOS);
             }
-            System.out.println("Respuesta guardado generico " + rws);
+            LOGGER.log(Level.FINE, "Respuesta guardado generico " + rws);
             removeTranssaction(transsaction);
             return rws;
         } catch (Exception e) {
@@ -1740,7 +1765,6 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
         if (rws.getMensaje() != null) {
             msg = rws.getMensaje();
         }
-//        System.out.println("Modelo guardado " + model + " v " + (model.getValidaciones() != null));
         try {
             if (model.getValidaciones() != null) {
                 for (Map.Entry<String, GuardarModel.Validacion> e : model.getValidaciones().entrySet()) {
@@ -1752,7 +1776,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                             Field f = v.getClass().getDeclaredField(sp);
                             f.setAccessible(true);
                             Object o = f.get(v);
-                            System.out.println("Campo " + sp + " Objeto a buscar " + o + " Validacion " + e.getValue());
+                            LOGGER.log(Level.FINE, "Campo " + sp + " Objeto a buscar " + o + " Validacion " + e.getValue());
                             if (index == 0 && split.length >= 1) { // referencia dentro de la propiedad
                                 if (e.getValue() != null && e.getValue().getAcciones() != null) {
                                     for (String vf : e.getValue().getAcciones()) {
@@ -1763,7 +1787,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                                             if (o instanceof String) {
                                                 if (o.toString().trim().length() == 0) {
                                                     msg += String.format(Messages.FALTA_INGRESAR_CAMPO, "Ingresar o Seleccionar", e.getValue().getDescripcionCampo()) + "\n";
-                                                    System.out.println(model);
+                                                    LOGGER.log(Level.FINE, String.valueOf(model));
                                                 }
                                             }
                                         } else if (">".equalsIgnoreCase(vf)) {
@@ -1776,7 +1800,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                                         } else if ("<".equalsIgnoreCase(vf)) {
                                             if (o != null) {
                                                 BigDecimal bd = new BigDecimal(o.toString());
-                                                if (bd.compareTo(BigDecimal.ZERO) <= 0) {
+                                                if (bd.compareTo(BigDecimal.ZERO) >= 0) {
                                                     msg += String.format(Messages.EXISTE_REGISTRO, "Menor", "0") + "\n";
                                                 }
                                             }
@@ -1785,7 +1809,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                                     }
                                 }
                             } else if (index < (split.length - 1)) { // Si es el primero o el ultimo
-                                System.out.println("No se hace nada...");
+                                LOGGER.log(Level.FINE, "No se hace nada...");
                             }
                             index++;
                         }
@@ -1929,34 +1953,34 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
             Long transsaction = getIdTrans();
             EntityType o = getEntityTypeFromCache(model.getEntity(), transsaction);
             if (o == null) {
-                System.out.println("No existe objeto " + model.getEntity() + " con parametros " + model.getEntity());
+                LOGGER.log(Level.FINE, "No existe objeto " + model.getEntity() + " con parametros " + model.getEntity());
                 return false;
             }
             Class entityClass = o.getJavaType();
             if (entityClass == null) {
-                System.out.println("No existe objeto " + model.getEntity() + " con parametros " + model.getEntity());
+                LOGGER.log(Level.FINE, "No existe objeto " + model.getEntity() + " con parametros " + model.getEntity());
                 return false;
             }
             if (model.getData() == null) {
-                System.out.println("No existe información a guardar.");
+                LOGGER.log(Level.FINE, "No existe información a guardar.");
                 return false;
             }
             if (model.getData().startsWith("[")) {
                 array = true;
                 Object x = Array.newInstance(entityClass, 1);
-                System.out.println("Nueva instancia " + x.getClass());
+                LOGGER.log(Level.FINE, "Nueva instancia " + x.getClass());
                 entityClass = x.getClass();
             }
             List entitiList = new ArrayList();
             if (array) {
                 Object[] ao = (Object[]) Utilities.toObjectFromJson(model.getData(), entityClass);
-                System.out.println(Arrays.toString(ao));
+                LOGGER.log(Level.FINE, Arrays.toString(ao));
                 entitiList.addAll(Arrays.asList(ao));
             } else {
                 entitiList.add(Utilities.toObjectFromJson(model.getData(), entityClass));
             }
             boolean deleteAll = deleteAll(entitiList);
-            System.out.println("Respuesta guardado generico registro eliminados" + deleteAll);
+            LOGGER.log(Level.FINE, "Respuesta guardado generico registro eliminados" + deleteAll);
             removeTranssaction(transsaction);
             return deleteAll;
         } catch (Exception e) {
@@ -1973,7 +1997,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                 Long transsaction = getIdTrans();
                 EntityType o = getEntityTypeFromCache(entity.getClass().getSimpleName(), transsaction);
                 if (o == null) {
-                    System.out.println("No existe objeto " + entity.getClass().getSimpleName() + " con parametros " + entity.getClass().getSimpleName());
+                    LOGGER.log(Level.FINE, "No existe objeto " + entity.getClass().getSimpleName() + " con parametros " + entity.getClass().getSimpleName());
                     return false;
                 }
                 CriteriaDelete<?> criteriaDelete = this.getEntityManager().getCriteriaBuilder().createCriteriaDelete(entity.getClass());

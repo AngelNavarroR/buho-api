@@ -15,7 +15,6 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplicat
 import org.springframework.boot.autoconfigure.orm.jpa.HibernatePropertiesCustomizer;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
-import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Map;
@@ -24,13 +23,12 @@ import java.util.Map;
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
 @ConditionalOnClass({RestController.class, HttpServletRequest.class})
 @EnableConfigurationProperties(BuhoProperties.class)
-@EnableJpaRepositories(basePackages = "org.angbyte.repositories")
 public class BuhoAutoConfiguration {
 
     private static final Logger log = LogManager.getLogger(BuhoAutoConfiguration.class);
 
     public BuhoAutoConfiguration(BuhoProperties properties) {
-        System.out.println("Properties: " + properties);
+        log.debug("Properties: {}", properties);
     }
 
 

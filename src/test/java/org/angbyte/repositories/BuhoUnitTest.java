@@ -312,7 +312,7 @@ class BuhoUnitTest {
     void testColumnasDeIndice() {
         assertEquals(java.util.List.of("estado", "fecha_creacion", "id"),
                 org.angbyte.utils.AvisoIndice.columnasDe(
-                        "CREATE INDEX ix_x ON tesoreria.liquidacion USING btree (estado, fecha_creacion, id)"));
+                        "CREATE INDEX ix_x ON ventas.pedido USING btree (estado, fecha_creacion, id)"));
         // los modificadores de orden no forman parte del nombre de la columna
         assertEquals(java.util.List.of("fecha_creacion", "id"),
                 org.angbyte.utils.AvisoIndice.columnasDe(
@@ -328,7 +328,7 @@ class BuhoUnitTest {
     void testNombreDeColumna() {
         assertEquals("fecha_creacion", org.angbyte.utils.AvisoIndice.aSnake("fechaCreacion"));
         assertEquals("estado", org.angbyte.utils.AvisoIndice.aSnake("estado"));
-        assertEquals("num_liquidacion", org.angbyte.utils.AvisoIndice.aSnake("numLiquidacion"));
+        assertEquals("num_pedido", org.angbyte.utils.AvisoIndice.aSnake("numPedido"));
     }
 
     @Test
@@ -336,28 +336,28 @@ class BuhoUnitTest {
     void testIndiceParcialSeProponeYSeReconoce() {
         java.util.List<String> eq = java.util.List.of("estado");
         java.util.List<String> orden = java.util.List.of("fecha_creacion");
-        java.util.Map<String, String> valor = java.util.Map.of("estado", "PRE_EMISION");
+        java.util.Map<String, String> valor = java.util.Map.of("estado", "PENDIENTE");
 
         // El nombre que se propondria para ese parcial
-        assertEquals("ix_liquidacion_pre_emision_fecha_creacion",
+        assertEquals("ix_pedido_pendiente_fecha_creacion",
                 org.angbyte.utils.AvisoIndice.nombreDeIndice(
-                        "liquidacion", valor.values(), orden));
+                        "pedido", valor.values(), orden));
 
         // Una vez creado, el aviso NO debe volver a pedirlo: el WHERE del indice ya fija el estado,
         // asi que sus columnas solo tienen que servir para el orden.
-        String parcial = "CREATE INDEX ix_liquidacion_pre_emision_fecha_creacion ON tesoreria.liquidacion"
-                + " USING btree (fecha_creacion) WHERE ((estado)::text = 'PRE_EMISION'::text)";
+        String parcial = "CREATE INDEX ix_pedido_pendiente_fecha_creacion ON ventas.pedido"
+                + " USING btree (fecha_creacion) WHERE ((estado)::text = 'PENDIENTE'::text)";
         assertTrue(org.angbyte.utils.AvisoIndice.cubre(parcial, eq, orden, valor));
 
-        // Pero ese mismo indice NO cubre otro estado: para PENDIENTE hace falta otro (o el compuesto)
+        // Pero ese mismo indice NO cubre otro estado: para ENTREGADO hace falta otro (o el compuesto)
         assertFalse(org.angbyte.utils.AvisoIndice.cubre(parcial, eq, orden,
-                java.util.Map.of("estado", "PENDIENTE")));
+                java.util.Map.of("estado", "ENTREGADO")));
 
         // Y sin saber el valor, el parcial no cuenta: se juzga como indice normal y le falta el estado
         assertFalse(org.angbyte.utils.AvisoIndice.cubre(parcial, eq, orden, null));
 
         // El compuesto de toda la vida sigue cubriendo cualquier valor
-        String compuesto = "CREATE INDEX ix_liquidacion_estado_fcrea ON tesoreria.liquidacion"
+        String compuesto = "CREATE INDEX ix_pedido_estado_fcrea ON ventas.pedido"
                 + " USING btree (estado, fecha_creacion, id)";
         assertTrue(org.angbyte.utils.AvisoIndice.cubre(compuesto, eq, orden, valor));
         assertTrue(org.angbyte.utils.AvisoIndice.cubre(compuesto, eq, orden, null));
@@ -393,24 +393,24 @@ class BuhoUnitTest {
         java.util.List<String> orden = java.util.List.of("fecha_creacion");
         // La tabla solo tiene un indice que no sirve para esta consulta
         java.util.List<String> soloOtro = java.util.List.of(
-                "CREATE INDEX ix_otro ON tesoreria.liquidacion USING btree (persona)");
+                "CREATE INDEX ix_otro ON ventas.pedido USING btree (persona)");
 
         org.angbyte.utils.AvisoIndice.limpiar();
-        org.angbyte.utils.AvisoIndice.revisar(emConIndices(soloOtro), "tesoreria", "liquidacion",
-                eq, orden, java.util.Map.of("estado", "PRE_EMISION"), 9000L);
+        org.angbyte.utils.AvisoIndice.revisar(emConIndices(soloOtro), "ventas", "pedido",
+                eq, orden, java.util.Map.of("estado", "PENDIENTE"), 9000L);
 
         java.util.List<org.angbyte.utils.AvisoIndice.Sugerencia> s1 =
                 org.angbyte.utils.AvisoIndice.sugerencias();
         assertEquals(1, s1.size());
         String sql = s1.get(0).getSql();
-        assertTrue(sql.contains("WHERE estado = 'PRE_EMISION'"), sql);
+        assertTrue(sql.contains("WHERE estado = 'PENDIENTE'"), sql);
         assertTrue(sql.contains("(fecha_creacion)"), sql);
         // el estado NO va dentro del indice: ese es justo el ahorro en cada insert
         assertFalse(sql.contains("(estado, fecha_creacion)"), sql);
 
         // Sin saber el valor no se puede acotar, y toca el compuesto de siempre
         org.angbyte.utils.AvisoIndice.limpiar();
-        org.angbyte.utils.AvisoIndice.revisar(emConIndices(soloOtro), "tesoreria", "liquidacion",
+        org.angbyte.utils.AvisoIndice.revisar(emConIndices(soloOtro), "ventas", "pedido",
                 eq, orden, 9000L);
         String sql2 = org.angbyte.utils.AvisoIndice.sugerencias().get(0).getSql();
         assertTrue(sql2.contains("(estado, fecha_creacion)"), sql2);

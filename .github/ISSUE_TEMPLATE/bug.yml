@@ -1,0 +1,59 @@
+name: Error
+description: Algo no funciona como dice la documentación.
+title: "[Error] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Gracias por reportarlo. No incluya datos reales de clientes, contraseñas, tokens, direcciones internas ni
+        nombres de su organización: use datos de ejemplo.
+  - type: input
+    id: version
+    attributes:
+      label: Versión de buho-api
+      placeholder: "1.0.19"
+    validations:
+      required: true
+  - type: input
+    id: entorno
+    attributes:
+      label: Entorno
+      description: Java, Spring Boot, Hibernate y base de datos.
+      placeholder: "Java 17, Spring Boot 3.2, Hibernate 6.4, PostgreSQL 16"
+    validations:
+      required: true
+  - type: textarea
+    id: que-paso
+    attributes:
+      label: Qué pasó
+      description: Qué hizo, qué esperaba y qué obtuvo.
+    validations:
+      required: true
+  - type: textarea
+    id: peticion
+    attributes:
+      label: Petición JSON o código mínimo
+      description: El BusquedaModel o GuardarModel enviado, o el fragmento Java que lo reproduce.
+      render: json
+  - type: textarea
+    id: entidad
+    attributes:
+      label: Entidad JPA involucrada
+      description: Solo los campos y relaciones que importan.
+      render: java
+  - type: textarea
+    id: log
+    attributes:
+      label: Log o cabecera de error
+      description: Mensaje de la cabecera `error` (409) o el stacktrace.
+      render: text
+  - type: checkboxes
+    id: revisado
+    attributes:
+      label: Revisado
+      options:
+        - label: Busqué en los issues abiertos y en las preguntas frecuentes.
+          required: true
+        - label: El reporte no contiene datos reales ni secretos.
+          required: true

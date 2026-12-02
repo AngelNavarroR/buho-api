@@ -1,0 +1,5 @@
+title: buho-api
+description: Búsquedas, filtros, paginación y guardado de entidades JPA por JSON para Spring Boot.
+theme: jekyll-theme-cayman
+lang: es
+show_downloads: false
