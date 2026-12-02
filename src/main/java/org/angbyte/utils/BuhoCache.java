@@ -1,64 +1,112 @@
 package org.angbyte.utils;
 
 import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
+import org.angbyte.config.BuhoProperties;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 @Service
 public class BuhoCache {
 
-    private static final long DEFAULT_CACHE_DURATION = TimeUnit.HOURS.toDays(6);
-    private final ConcurrentHashMap<String, CacheEntry> cache;
+    private static final Duration FALLBACK_TTL = Duration.ofHours(20);          // 20h
+    private static final Duration FALLBACK_CLEANUP = Duration.ofMinutes(10);    // 10m
 
-    public BuhoCache() {
+    private final ConcurrentHashMap<String, CacheEntry> cache;
+    private final long ttlMillis;
+    private final long cleanupIntervalMillis;
+
+    private ScheduledExecutorService scheduler;
+
+    public BuhoCache(BuhoProperties properties) {
         this.cache = new ConcurrentHashMap<>();
+
+        Duration propTtlDur = properties.getCacheTtl();
+        Duration propCleanupDur = properties.getCacheCleanupInterval();
+        Long propTtlMs = properties.getCacheTtlMillis();
+        Long propCleanupMs = properties.getCacheCleanupIntervalMillis();
+
+        this.ttlMillis = (propTtlDur != null) ? propTtlDur.toMillis()
+                : (propTtlMs != null && propTtlMs > 0) ? propTtlMs
+                : FALLBACK_TTL.toMillis();
+
+        this.cleanupIntervalMillis = (propCleanupDur != null) ? propCleanupDur.toMillis()
+                : (propCleanupMs != null && propCleanupMs > 0) ? propCleanupMs
+                : FALLBACK_CLEANUP.toMillis();
     }
+
 
     @PostConstruct
     private void init() {
-        Thread cleanupThread = new Thread(() -> {
-            while (true) {
-                try {
-                    Thread.sleep(TimeUnit.MINUTES.toDays(3));
-                    cleanup();
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    break;
-                }
-            }
+        this.scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "buho-cache-cleaner");
+            t.setDaemon(true);
+            return t;
         });
-        cleanupThread.setDaemon(true);
-        cleanupThread.start();
+        this.scheduler.scheduleAtFixedRate(this::cleanup, cleanupIntervalMillis, cleanupIntervalMillis, TimeUnit.MILLISECONDS);
+    }
+
+    @PreDestroy
+    private void shutdown() {
+        if (this.scheduler != null) {
+            this.scheduler.shutdown();
+            try {
+                if (!this.scheduler.awaitTermination(3, TimeUnit.SECONDS)) {
+                    this.scheduler.shutdownNow();
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                this.scheduler.shutdownNow();
+            }
+        }
     }
 
     public Object get(String key) {
         CacheEntry entry = cache.get(key);
-        if (entry != null && !entry.isExpired()) {
+        if (entry != null) {
+            boolean expired = entry.isExpired();
+            Utilities.logs(this, "Buscando en cache: " + key + " expired " + expired);
+            if (expired) {
+                cache.remove(key);
+                return null;
+            }
             return entry.getValue();
-        }
-        if (entry != null && entry.isExpired()) {
-            cache.remove(key);
         }
         return null;
     }
 
     public boolean containsKey(String key) {
         CacheEntry entry = cache.get(key);
-        return entry != null && !entry.isExpired();
+        if (entry == null) {
+            return false;
+        }
+        if (entry.isExpired()) {
+            cache.remove(key);
+            return false;
+        }
+        return true;
     }
 
     public void add(String key, Object value) {
-        add(key, value, DEFAULT_CACHE_DURATION);
+        add(key, value, ttlMillis);
     }
 
     public void add(String key, Object value, long durationMillis) {
-        cache.put(key, new CacheEntry(value, durationMillis));
+        long ttl = durationMillis > 0 ? durationMillis : ttlMillis;
+        cache.put(key, new CacheEntry(value, ttl));
     }
 
     public void clear() {
         cache.clear();
+    }
+
+    public int size() {
+        return cache.size();
     }
 
     private void cleanup() {
@@ -83,3 +131,4 @@ public class BuhoCache {
         }
     }
 }
+

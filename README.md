@@ -1,6 +1,7 @@
 # 🦉 Buho API
 
-**Librería JPA dinámica para Spring Boot** — Permite realizar consultas, guardar y eliminar entidades JPA usando JSON dinámico. Solo necesitás el nombre de la entidad y los filtros; Buho genera el `CriteriaQuery` automáticamente.
+**Librería JPA dinámica para Spring Boot** — Permite realizar consultas, guardar y eliminar entidades JPA usando JSON dinámico. Solo necesitás el nombre de la entidad y los
+filtros; Buho genera el `CriteriaQuery` automáticamente.
 
 [![Maven Central](https://img.shields.io/maven-central/v/io.github.angelnavarror/buho-api)](https://central.sonatype.com/artifact/io.github.angelnavarror/buho-api)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](https://www.apache.org/licenses/LICENSE-2.0)
@@ -13,17 +14,18 @@
 ### Maven
 
 ```xml
+
 <dependency>
     <groupId>io.github.angelnavarror</groupId>
     <artifactId>buho-api</artifactId>
-    <version>1.0.9</version>
+    <version>1.0.18</version>
 </dependency>
 ```
 
 ### Gradle
 
 ```groovy
-implementation 'io.github.angelnavarror:buho-api:1.0.9'
+implementation 'io.github.angelnavarror:buho-api:1.0.18'
 ```
 
 ## Configuración
@@ -35,6 +37,19 @@ buho:
   path: /filters          # Path base de los endpoints (default: /filters)
   debug: false            # Habilitar logs detallados
 ```
+
+Todas las propiedades `buho.*`:
+
+| Propiedad | Por omisión | Qué hace |
+|-----------|-------------|----------|
+| `buho.path` | `/filters` | Path base de los endpoints de búsqueda. |
+| `buho.debug` | `false` | Logs detallados de las consultas. |
+| `buho.cache-ttl` (o `buho.cache-ttl-millis`) | `20h` | Vigencia de la caché de metadatos de entidades. |
+| `buho.cache-cleanup-interval` (o `buho.cache-cleanup-interval-millis`) | `10m` | Cada cuánto se limpia esa caché. |
+| `buho.aviso-indice-millis` | `1500` | Una búsqueda paginada más lenta que esto se revisa por índice faltante; `0` lo apaga. |
+| `buho.seguridad.exigir-token` | `false` | Activa el filtro de token JWT (ver más abajo). |
+| `buho.seguridad.jwt.*`, `buho.seguridad.encabezado-*`, … | ver tabla | Clave, algoritmos, claim, encabezados y formato del error del filtro (ver más abajo). |
+| `buho.seguridad.rutas-publicas` | `/actuator/**` | Rutas sin token (patrones Ant separados por coma). |
 
 ---
 
@@ -66,6 +81,7 @@ Todos los ejemplos de este manual usan el siguiente modelo de entidades:
 ### Entidades JPA
 
 ```java
+
 @Entity
 @Table(name = "persona")
 public class Persona {
@@ -89,9 +105,9 @@ public class Persona {
 
     @ManyToMany(fetch = FetchType.LAZY)
     @JoinTable(
-        name = "persona_proyecto",
-        joinColumns = @JoinColumn(name = "persona_id"),
-        inverseJoinColumns = @JoinColumn(name = "proyecto_id")
+            name = "persona_proyecto",
+            joinColumns = @JoinColumn(name = "persona_id"),
+            inverseJoinColumns = @JoinColumn(name = "proyecto_id")
     )
     private List<Proyecto> proyectos;         // ManyToMany → Proyecto
 }
@@ -141,16 +157,16 @@ public class Proyecto {
 
 Todos los endpoints son `POST` y reciben/devuelven `application/json`.
 
-| Endpoint | Modelo | Descripción |
-|---|---|---|
-| `POST /filters/findBy` | `BusquedaModel` | Busca registros sin paginación |
-| `POST /filters/findBy/page` | `BusquedaModel` | Busca con paginación (header `rootSize` con total) |
-| `POST /filters/findBy/count` | `BusquedaModel` | Retorna el conteo de registros |
-| `POST /filters/findBy/max` | `BusquedaModel` | Retorna el valor máximo de un campo |
-| `POST /filters/findBy/exists` | `BusquedaModel` | Retorna `true`/`false` si existe al menos un registro |
-| `POST /filters/save/entiti` | `GuardarModel` | Guarda o actualiza una entidad (JSON string) |
-| `POST /filters/save/entiti/map` | `GuardarModel` | Guarda o actualiza una entidad (Map) |
-| `POST /filters/eliminar/entiti` | `GuardarModel` | Elimina una entidad |
+| Endpoint                        | Modelo          | Descripción                                           |
+|---------------------------------|-----------------|-------------------------------------------------------|
+| `POST /filters/findBy`          | `BusquedaModel` | Busca registros sin paginación                        |
+| `POST /filters/findBy/page`     | `BusquedaModel` | Busca con paginación (header `rootSize` con total)    |
+| `POST /filters/findBy/count`    | `BusquedaModel` | Retorna el conteo de registros                        |
+| `POST /filters/findBy/max`      | `BusquedaModel` | Retorna el valor máximo de un campo                   |
+| `POST /filters/findBy/exists`   | `BusquedaModel` | Retorna `true`/`false` si existe al menos un registro |
+| `POST /filters/save/entiti`     | `GuardarModel`  | Guarda o actualiza una entidad (JSON string)          |
+| `POST /filters/save/entiti/map` | `GuardarModel`  | Guarda o actualiza una entidad (Map)                  |
+| `POST /filters/eliminar/entiti` | `GuardarModel`  | Elimina una entidad                                   |
 
 ---
 
@@ -160,38 +176,38 @@ Modelo principal para todas las consultas de búsqueda.
 
 ### Campos
 
-| Campo | Tipo | Default | Descripción |
-|---|---|---|---|
-| `entity` | `String` | *requerido* | Nombre de la clase JPA (ej: `"Persona"`) |
-| `columns` | `List<String>` | `null` | Columnas a seleccionar. Si es `null`, retorna la entidad completa. Soporta rutas con JOINs |
-| `filters` | `Map<String, Object>` | `null` | Condiciones WHERE. Las keys son nombres de campo o rutas con JOINs |
-| `orders` | `Map<String, String>` | `null` | Ordenamiento. Key = campo, Value = `"ASC"` o `"DESC"` |
-| `functions` | `Map<String, Object>` | `null` | Funciones SQL (ej: `COUNT`, `SUM`, `CONCAT`) |
-| `groupsBy` | `List<String>` | `null` | Campos para GROUP BY |
-| `first` | `Integer` | `null` | Índice del primer registro (offset) |
-| `pageSize` | `Integer` | `null` | Cantidad de registros por página |
-| `distinct` | `Boolean` | `true` | Aplicar DISTINCT al query |
-| `unicoResultado` | `Boolean` | `false` | Retornar solo el primer resultado |
+| Campo            | Tipo                  | Default     | Descripción                                                                                |
+|------------------|-----------------------|-------------|--------------------------------------------------------------------------------------------|
+| `entity`         | `String`              | *requerido* | Nombre de la clase JPA (ej: `"Persona"`)                                                   |
+| `columns`        | `List<String>`        | `null`      | Columnas a seleccionar. Si es `null`, retorna la entidad completa. Soporta rutas con JOINs |
+| `filters`        | `Map<String, Object>` | `null`      | Condiciones WHERE. Las keys son nombres de campo o rutas con JOINs                         |
+| `orders`         | `Map<String, String>` | `null`      | Ordenamiento. Key = campo, Value = `"ASC"` o `"DESC"`                                      |
+| `functions`      | `Map<String, Object>` | `null`      | Funciones SQL (ej: `COUNT`, `SUM`, `CONCAT`)                                               |
+| `groupsBy`       | `List<String>`        | `null`      | Campos para GROUP BY                                                                       |
+| `first`          | `Integer`             | `null`      | Índice del primer registro (offset)                                                        |
+| `pageSize`       | `Integer`             | `null`      | Cantidad de registros por página                                                           |
+| `distinct`       | `Boolean`             | `true`      | Aplicar DISTINCT al query                                                                  |
+| `unicoResultado` | `Boolean`             | `false`     | Retornar solo el primer resultado                                                          |
 
 ### Campos de Seek Pagination (cursor)
 
-| Campo | Tipo | Descripción |
-|---|---|---|
-| `seek` | `Boolean` | Activar paginación por cursor |
-| `cursorField` | `String` | Campo ordenado (soporta rutas con JOIN) |
-| `cursorDirection` | `String` | `"ASC"` o `"DESC"` |
-| `cursorValue` | `Object` | Último valor del campo cursor |
-| `cursorIdValue` | `Object` | Último ID para desempate |
+| Campo             | Tipo      | Descripción                             |
+|-------------------|-----------|-----------------------------------------|
+| `seek`            | `Boolean` | Activar paginación por cursor           |
+| `cursorField`     | `String`  | Campo ordenado (soporta rutas con JOIN) |
+| `cursorDirection` | `String`  | `"ASC"` o `"DESC"`                      |
+| `cursorValue`     | `Object`  | Último valor del campo cursor           |
+| `cursorIdValue`   | `Object`  | Último ID para desempate                |
 
 ### Campos de serialización
 
-| Campo | Tipo | Descripción |
-|---|---|---|
-| `gson` | `Boolean` | Usar Gson para serializar |
-| `unproxy` | `Boolean` | Hacer unproxy de entidades Hibernate |
-| `resolverDto` | `Boolean` | Resolver mapper DTO automáticamente |
-| `ignoreFieldsGson` | `List<String>` | Campos a ignorar en serialización Gson |
-| `ignoreClassGson` | `List<Class>` | Clases a ignorar en serialización Gson |
+| Campo              | Tipo           | Descripción                              |
+|--------------------|----------------|------------------------------------------|
+| `gson`             | `Boolean`      | Usar Gson para serializar                |
+| `unproxy`          | `Boolean`      | Hacer unproxy de entidades Hibernate     |
+| `resolverDto`      | `Boolean`      | Resolver mapper DTO automáticamente      |
+| `ignoreFieldsGson` | `List<String>` | Campos a ignorar en serialización Gson   |
+| `ignoreClassGson`  | `List<Class>`  | Clases a ignorar en serialización Gson   |
 | `ignoreClassGsonw` | `List<String>` | Nombres de clases a ignorar (por string) |
 
 ---
@@ -202,31 +218,47 @@ Cada filtro puede ser un valor simple o un objeto `WhereCondition` con comparado
 
 ### Campos
 
-| Campo | Tipo | Default | Descripción |
-|---|---|---|---|
-| `comparador` | `String` | `"EQ"` | Operador de comparación |
-| `values` | `List<Object>` | *requerido* | Valores para la comparación |
-| `trim` | `Boolean` | `true` | Aplicar `TRIM()` al valor |
-| `upper` | `Boolean` | `true` | Aplicar `UPPER()` al valor |
+| Campo        | Tipo           | Default     | Descripción                 |
+|--------------|----------------|-------------|-----------------------------|
+| `comparador` | `String`       | `"EQ"`      | Operador de comparación     |
+| `values`     | `List<Object>` | *requerido* | Valores para la comparación |
+| `trim`       | `Boolean`      | `true`      | Aplica `TRIM()` a la columna y al valor |
+| `upper`      | `Boolean`      | `true`      | Aplica `UPPER()` a la columna y al valor (búsqueda case-insensitive) |
+
+> **Comportamiento de `upper`/`trim`** (desde 1.0.11): se aplican de forma **consistente** a la columna y al valor según las banderas:
+> - `upper=true` (default) → comparación **case-insensitive** (`upper(col) like upper(valor)`).
+> - `upper=false` → **case-sensitive** y **sargable** (`col like valor`), permite usar índices.
+> - `trim=false` → no aplica `TRIM` a la columna (el recorte del valor se puede hacer del lado del cliente).
+>
+> Antes de 1.0.11 la columna se envolvía **siempre** en `UPPER` (e incluso doble: `upper(trim(upper(col)))`), lo que ignoraba el flag y bloqueaba índices. Para búsquedas sobre tablas grandes, usar `upper=false` (+ índice) o un comparador `EQUALS`/`STARTSWITH` sargable.
+
+> **Conteo paginado eficiente** (desde 1.0.12, PostgreSQL): en `findBy/page` el `COUNT` total se evita o reutiliza:
+> - Si la página no vino **llena** (vacía, única o última) el total es `first + tamaño` y **no se ejecuta `COUNT`**.
+> - Si vino llena, el `COUNT` se **cachea por `(entidad, filtros)`** y se reutiliza mientras la tabla no cambie. La invalidación es **sin triggers**: usa el contador de DML de `pg_stat_user_tables` (`n_tup_ins + n_tup_upd + n_tup_del`) como token de cambio; cualquier `INSERT/UPDATE/DELETE` (incluso externo) fuerza un recuento. En motores que no sean PostgreSQL (o sin permisos sobre `pg_stat_user_tables`) cuenta siempre, sin cachear.
 
 ### Comparadores disponibles
 
-| Comparador | SQL generado | Valores | Ejemplo |
-|---|---|---|---|
-| `EQ` | `= valor` | 1 | `{"comparador":"EQ","values":["activo"]}` |
-| `NE` | `!= valor` | 1 | `{"comparador":"NE","values":["inactivo"]}` |
-| `GT` | `> valor` | 1 | `{"comparador":"GT","values":[100]}` |
-| `GE` | `>= valor` | 1 | `{"comparador":"GE","values":[100]}` |
-| `LT` | `< valor` | 1 | `{"comparador":"LT","values":[50]}` |
-| `LE` | `<= valor` | 1 | `{"comparador":"LE","values":[50]}` |
-| `LIKE` | `LIKE '%valor%'` | 1 | `{"comparador":"LIKE","values":["juan"]}` |
-| `STARTS_WITH` | `LIKE 'valor%'` | 1 | `{"comparador":"startsWith","values":["099"]}` |
-| `ENDS_WITH` | `LIKE '%valor'` | 1 | `{"comparador":"endsWith","values":["@gmail.com"]}` |
-| `IN` | `IN (v1, v2, ...)` | 1+ | `{"comparador":"IN","values":["A","P"]}` |
-| `NOT_IN` | `NOT IN (v1, v2)` | 1+ | `{"comparador":"NOT_IN","values":["X","E"]}` |
-| `BETWEEN` | `BETWEEN v1 AND v2` | 2 | `{"comparador":"BETWEEN","values":["2024-01-01","2024-12-31"]}` |
-| `IS_NULL` | `IS NULL` | 0 | `{"comparador":"IS_NULL","values":[]}` |
-| `IS_NOT_NULL` | `IS NOT NULL` | 0 | `{"comparador":"IS_NOT_NULL","values":[]}` |
+| Comparador    | SQL generado        | Valores | Ejemplo                                                         |
+|---------------|---------------------|---------|-----------------------------------------------------------------|
+| `EQ`          | `= valor`           | 1       | `{"comparador":"EQ","values":["activo"]}`                       |
+| `NE`          | `!= valor`          | 1       | `{"comparador":"NE","values":["inactivo"]}`                     |
+| `GT`          | `> valor`           | 1       | `{"comparador":"GT","values":[100]}`                            |
+| `GE`          | `>= valor`          | 1       | `{"comparador":"GE","values":[100]}`                            |
+| `LT`          | `< valor`           | 1       | `{"comparador":"LT","values":[50]}`                             |
+| `LE`          | `<= valor`          | 1       | `{"comparador":"LE","values":[50]}`                             |
+| `LIKE`        | `LIKE '%valor%'`    | 1       | `{"comparador":"LIKE","values":["juan"]}`                       |
+| `STARTS_WITH` | `LIKE 'valor%'`     | 1       | `{"comparador":"startsWith","values":["099"]}`                  |
+| `STARTSWITH`  | `LIKE 'valor%'`     | 1       | `{"comparador":"startsWith","values":["099"]}`                  |
+| `ENDS_WITH`   | `LIKE '%valor'`     | 1       | `{"comparador":"endsWith","values":["@gmail.com"]}`             |
+| `ENDSWITH`    | `LIKE '%valor'`     | 1       | `{"comparador":"endsWith","values":["@gmail.com"]}`             |
+| `IN`          | `IN (v1, v2, ...)`  | 1+      | `{"comparador":"IN","values":["A","P"]}`                        |
+| `NOT_IN`      | `NOT IN (v1, v2)`   | 1+      | `{"comparador":"NOT_IN","values":["X","E"]}`                    |
+| `NOTIN`       | `NOT IN (v1, v2)`   | 1+      | `{"comparador":"NOT_IN","values":["X","E"]}`                    |
+| `BETWEEN`     | `BETWEEN v1 AND v2` | 2       | `{"comparador":"BETWEEN","values":["2024-01-01","2024-12-31"]}` |
+| `IS_NULL`     | `IS NULL`           | 0       | `{"comparador":"IS_NULL","values":[]}`                          |
+| `ISNULL`      | `IS NULL`           | 0       | `{"comparador":"IS_NULL","values":[]}`                          |
+| `IS_NOT_NULL` | `IS NOT NULL`       | 0       | `{"comparador":"IS_NOT_NULL","values":[]}`                      |
+| `ISNOTNULL`   | `IS NOT NULL`       | 0       | `{"comparador":"IS_NOT_NULL","values":[]}`                      |
 
 ### Tipos soportados en values
 
@@ -234,15 +266,15 @@ Cada filtro puede ser un valor simple o un objeto `WhereCondition` con comparado
 
 ### Formatos de fecha soportados
 
-| Formato | Ejemplo |
-|---|---|
-| ISO-8601 Instant | `2024-06-15T10:30:00Z` |
-| `yyyy-MM-dd'T'HH:mm:ss` | `2024-06-15T10:30:00` |
-| `yyyy-MM-dd HH:mm:ss` | `2024-06-15 10:30:00` |
-| `dd/MM/yyyy HH:mm:ss` | `15/06/2024 10:30:00` |
-| `yyyy-MM-dd` | `2024-06-15` |
-| `dd/MM/yyyy` | `15/06/2024` |
-| Epoch millis | `1718441400000` |
+| Formato                 | Ejemplo                |
+|-------------------------|------------------------|
+| ISO-8601 Instant        | `2024-06-15T10:30:00Z` |
+| `yyyy-MM-dd'T'HH:mm:ss` | `2024-06-15T10:30:00`  |
+| `yyyy-MM-dd HH:mm:ss`   | `2024-06-15 10:30:00`  |
+| `dd/MM/yyyy HH:mm:ss`   | `15/06/2024 10:30:00`  |
+| `yyyy-MM-dd`            | `2024-06-15`           |
+| `dd/MM/yyyy`            | `15/06/2024`           |
+| Epoch millis            | `1718441400000`        |
 
 ---
 
@@ -319,7 +351,9 @@ Cuando se especifica `columns`, la respuesta cambia de una lista de entidades a 
 ```json
 {
   "entity": "Persona",
-  "filters": { "estado": "A" },
+  "filters": {
+    "estado": "A"
+  },
   "first": 0,
   "pageSize": 10
 }
@@ -328,6 +362,7 @@ Cuando se especifica `columns`, la respuesta cambia de una lista de entidades a 
 **SQL:** `SELECT * FROM persona WHERE estado = 'A'`
 
 **Response:**
+
 ```json
 [
   {
@@ -338,9 +373,17 @@ Cuando se especifica `columns`, la respuesta cambia de una lista de entidades a 
     "email": "carlos@email.com",
     "fechaNac": "1990-03-15",
     "estado": "A",
-    "ciudad": { "id": 1, "nombre": "Guayaquil", "provincia": "Guayas" },
-    "telefonos": [...],
-    "proyectos": [...]
+    "ciudad": {
+      "id": 1,
+      "nombre": "Guayaquil",
+      "provincia": "Guayas"
+    },
+    "telefonos": [
+      ...
+    ],
+    "proyectos": [
+      ...
+    ]
   }
 ]
 ```
@@ -350,22 +393,32 @@ Cuando se especifica `columns`, la respuesta cambia de una lista de entidades a 
 ```json
 {
   "entity": "Persona",
-  "columns": ["id", "nombre", "apellido", "ciudad.nombre", "ciudad.provincia"],
-  "filters": { "estado": "A" },
+  "columns": [
+    "id",
+    "nombre",
+    "apellido",
+    "ciudad.nombre",
+    "ciudad.provincia"
+  ],
+  "filters": {
+    "estado": "A"
+  },
   "first": 0,
   "pageSize": 10
 }
 ```
 
 **SQL:**
+
 ```sql
 SELECT p.id, p.nombre, p.apellido, c.nombre, c.provincia
 FROM persona p
-INNER JOIN ciudad c ON p.ciudad_id = c.id
+         INNER JOIN ciudad c ON p.ciudad_id = c.id
 WHERE p.estado = 'A'
 ```
 
 **Response:**
+
 ```json
 [
   {
@@ -407,7 +460,10 @@ POST /filters/findBy/page
   "filters": {
     "estado": "A"
   },
-  "orders": { "apellido": "ASC", "nombre": "ASC" },
+  "orders": {
+    "apellido": "ASC",
+    "nombre": "ASC"
+  },
   "first": 0,
   "pageSize": 20,
   "distinct": true
@@ -426,10 +482,14 @@ POST /filters/findBy/page
       "comparador": "startsWith",
       "trim": true,
       "upper": false,
-      "values": ["0912"]
+      "values": [
+        "0912"
+      ]
     }
   },
-  "orders": { "apellido": "ASC" },
+  "orders": {
+    "apellido": "ASC"
+  },
   "first": 0,
   "pageSize": 50
 }
@@ -445,10 +505,15 @@ POST /filters/findBy/page
   "filters": {
     "fechaNac": {
       "comparador": "BETWEEN",
-      "values": ["1990-01-01", "1999-12-31"]
+      "values": [
+        "1990-01-01",
+        "1999-12-31"
+      ]
     }
   },
-  "orders": { "fechaNac": "DESC" }
+  "orders": {
+    "fechaNac": "DESC"
+  }
 }
 ```
 
@@ -460,7 +525,11 @@ POST /filters/findBy/page
   "filters": {
     "estado": {
       "comparador": "IN",
-      "values": ["A", "P", "S"]
+      "values": [
+        "A",
+        "P",
+        "S"
+      ]
     }
   }
 }
@@ -492,19 +561,25 @@ POST /filters/findBy/page
   "filters": {
     "ciudad.nombre": {
       "comparador": "EQ",
-      "values": ["Guayaquil"]
+      "values": [
+        "Guayaquil"
+      ]
     }
   },
-  "orders": { "apellido": "ASC" },
+  "orders": {
+    "apellido": "ASC"
+  },
   "first": 0,
   "pageSize": 20
 }
 ```
 
 **SQL:**
+
 ```sql
-SELECT p.* FROM persona p
-INNER JOIN ciudad c ON p.ciudad_id = c.id
+SELECT p.*
+FROM persona p
+         INNER JOIN ciudad c ON p.ciudad_id = c.id
 WHERE UPPER(TRIM(c.nombre)) = 'GUAYAQUIL'
 ORDER BY p.apellido ASC
 ```
@@ -517,7 +592,9 @@ ORDER BY p.apellido ASC
   "filters": {
     "telefonos.tipo": {
       "comparador": "EQ",
-      "values": ["MOVIL"]
+      "values": [
+        "MOVIL"
+      ]
     }
   },
   "distinct": true,
@@ -527,9 +604,11 @@ ORDER BY p.apellido ASC
 ```
 
 **SQL:**
+
 ```sql
-SELECT DISTINCT p.* FROM persona p
-INNER JOIN telefono t ON t.persona_id = p.id
+SELECT DISTINCT p.*
+FROM persona p
+         INNER JOIN telefono t ON t.persona_id = p.id
 WHERE UPPER(TRIM(t.tipo)) = 'MOVIL'
 ```
 
@@ -538,25 +617,35 @@ WHERE UPPER(TRIM(t.tipo)) = 'MOVIL'
 ```json
 {
   "entity": "Persona",
-  "columns": ["id", "nombre", "apellido", "telefonos.numero", "telefonos.tipo"],
+  "columns": [
+    "id",
+    "nombre",
+    "apellido",
+    "telefonos.numero",
+    "telefonos.tipo"
+  ],
   "filters": {
     "telefonos.numero": {
       "comparador": "startsWith",
-      "values": ["0991"]
+      "values": [
+        "0991"
+      ]
     }
   }
 }
 ```
 
 **SQL:**
+
 ```sql
 SELECT p.id, p.nombre, p.apellido, t.numero, t.tipo
 FROM persona p
-INNER JOIN telefono t ON t.persona_id = p.id
+         INNER JOIN telefono t ON t.persona_id = p.id
 WHERE TRIM(t.numero) LIKE '0991%'
 ```
 
 **Response:**
+
 ```json
 [
   {
@@ -577,21 +666,27 @@ WHERE TRIM(t.numero) LIKE '0991%'
   "filters": {
     "proyectos.nombre": {
       "comparador": "LIKE",
-      "values": ["Portal Ciudadano"]
+      "values": [
+        "Portal Ciudadano"
+      ]
     }
   },
   "distinct": true,
-  "orders": { "apellido": "ASC" },
+  "orders": {
+    "apellido": "ASC"
+  },
   "first": 0,
   "pageSize": 20
 }
 ```
 
 **SQL:**
+
 ```sql
-SELECT DISTINCT p.* FROM persona p
-INNER JOIN persona_proyecto pp ON pp.persona_id = p.id
-INNER JOIN proyecto pr ON pp.proyecto_id = pr.id
+SELECT DISTINCT p.*
+FROM persona p
+         INNER JOIN persona_proyecto pp ON pp.persona_id = p.id
+         INNER JOIN proyecto pr ON pp.proyecto_id = pr.id
 WHERE UPPER(TRIM(pr.nombre)) LIKE '%PORTAL CIUDADANO%'
 ORDER BY p.apellido ASC
 ```
@@ -612,24 +707,30 @@ ORDER BY p.apellido ASC
   "filters": {
     "proyectos.estado": {
       "comparador": "EQ",
-      "values": ["ACTIVO"]
+      "values": [
+        "ACTIVO"
+      ]
     }
   },
-  "orders": { "apellido": "ASC" }
+  "orders": {
+    "apellido": "ASC"
+  }
 }
 ```
 
 **SQL:**
+
 ```sql
 SELECT p.id, p.nombre, p.apellido, p.email, pr.nombre, pr.estado
 FROM persona p
-INNER JOIN persona_proyecto pp ON pp.persona_id = p.id
-INNER JOIN proyecto pr ON pp.proyecto_id = pr.id
+         INNER JOIN persona_proyecto pp ON pp.persona_id = p.id
+         INNER JOIN proyecto pr ON pp.proyecto_id = pr.id
 WHERE UPPER(TRIM(pr.estado)) = 'ACTIVO'
 ORDER BY p.apellido ASC
 ```
 
 **Response:**
+
 ```json
 [
   {
@@ -666,30 +767,39 @@ ORDER BY p.apellido ASC
   "filters": {
     "ciudad.provincia": {
       "comparador": "EQ",
-      "values": ["Guayas"]
+      "values": [
+        "Guayas"
+      ]
     },
     "telefonos.tipo": {
       "comparador": "EQ",
-      "values": ["MOVIL"]
+      "values": [
+        "MOVIL"
+      ]
     },
     "proyectos.estado": {
       "comparador": "EQ",
-      "values": ["ACTIVO"]
+      "values": [
+        "ACTIVO"
+      ]
     }
   },
   "distinct": true,
-  "orders": { "apellido": "ASC" }
+  "orders": {
+    "apellido": "ASC"
+  }
 }
 ```
 
 **SQL:**
+
 ```sql
 SELECT DISTINCT p.nombre, p.apellido, c.nombre, t.numero, pr.nombre
 FROM persona p
-INNER JOIN ciudad c ON p.ciudad_id = c.id
-INNER JOIN telefono t ON t.persona_id = p.id
-INNER JOIN persona_proyecto pp ON pp.persona_id = p.id
-INNER JOIN proyecto pr ON pp.proyecto_id = pr.id
+         INNER JOIN ciudad c ON p.ciudad_id = c.id
+         INNER JOIN telefono t ON t.persona_id = p.id
+         INNER JOIN persona_proyecto pp ON pp.persona_id = p.id
+         INNER JOIN proyecto pr ON pp.proyecto_id = pr.id
 WHERE UPPER(TRIM(c.provincia)) = 'GUAYAS'
   AND UPPER(TRIM(t.tipo)) = 'MOVIL'
   AND UPPER(TRIM(pr.estado)) = 'ACTIVO'
@@ -706,7 +816,9 @@ POST /filters/findBy/count
   "filters": {
     "proyectos.nombre": {
       "comparador": "EQ",
-      "values": ["Portal Ciudadano"]
+      "values": [
+        "Portal Ciudadano"
+      ]
     }
   },
   "distinct": true
@@ -739,7 +851,9 @@ POST /filters/findBy/exists
     "ciudad.nombre": "ciudad.nombre",
     "count": "id"
   },
-  "groupsBy": ["ciudad.nombre"],
+  "groupsBy": [
+    "ciudad.nombre"
+  ],
   "filters": {
     "estado": "A"
   }
@@ -747,11 +861,21 @@ POST /filters/findBy/exists
 ```
 
 **Response:**
+
 ```json
 [
-  { "ciudad.nombre": "Guayaquil", "count": 45 },
-  { "ciudad.nombre": "Quito", "count": 32 },
-  { "ciudad.nombre": "Cuenca", "count": 18 }
+  {
+    "ciudad.nombre": "Guayaquil",
+    "count": 45
+  },
+  {
+    "ciudad.nombre": "Quito",
+    "count": 32
+  },
+  {
+    "ciudad.nombre": "Cuenca",
+    "count": 18
+  }
 ]
 ```
 
@@ -764,7 +888,9 @@ POST /filters/findBy/exists
     "proyectos.nombre": "proyectos.nombre",
     "count": "id"
   },
-  "groupsBy": ["proyectos.nombre"],
+  "groupsBy": [
+    "proyectos.nombre"
+  ],
   "filters": {
     "estado": "A"
   }
@@ -772,11 +898,21 @@ POST /filters/findBy/exists
 ```
 
 **Response:**
+
 ```json
 [
-  { "proyectos.nombre": "Portal Ciudadano", "count": 12 },
-  { "proyectos.nombre": "App Móvil", "count": 8 },
-  { "proyectos.nombre": "ERP Municipal", "count": 15 }
+  {
+    "proyectos.nombre": "Portal Ciudadano",
+    "count": 12
+  },
+  {
+    "proyectos.nombre": "App Móvil",
+    "count": 8
+  },
+  {
+    "proyectos.nombre": "ERP Municipal",
+    "count": 15
+  }
 ]
 ```
 
@@ -791,18 +927,32 @@ Buscar personas cuyo nombre empiece con "Car" **o** con "Mar":
     "nombre": {
       "comparador": "OR",
       "values": [
-        { "comparador": "startsWith", "values": ["Car"] },
-        { "comparador": "startsWith", "values": ["Mar"] }
+        {
+          "comparador": "startsWith",
+          "values": [
+            "Car"
+          ]
+        },
+        {
+          "comparador": "startsWith",
+          "values": [
+            "Mar"
+          ]
+        }
       ]
     }
   },
-  "orders": { "apellido": "ASC" }
+  "orders": {
+    "apellido": "ASC"
+  }
 }
 ```
 
 **SQL:**
+
 ```sql
-SELECT * FROM persona p
+SELECT *
+FROM persona p
 WHERE (UPPER(TRIM(p.nombre)) LIKE 'CAR%' OR UPPER(TRIM(p.nombre)) LIKE 'MAR%')
 ORDER BY p.apellido ASC
 ```
@@ -818,8 +968,22 @@ Buscar personas donde el nombre sea "Carlos" **o** el apellido sea "García":
     "nombre": {
       "comparador": "OR",
       "values": [
-        { "nombre": { "comparador": "EQ", "values": ["Carlos"] } },
-        { "apellido": { "comparador": "EQ", "values": ["García"] } }
+        {
+          "nombre": {
+            "comparador": "EQ",
+            "values": [
+              "Carlos"
+            ]
+          }
+        },
+        {
+          "apellido": {
+            "comparador": "EQ",
+            "values": [
+              "García"
+            ]
+          }
+        }
       ]
     }
   }
@@ -827,8 +991,10 @@ Buscar personas donde el nombre sea "Carlos" **o** el apellido sea "García":
 ```
 
 **SQL:**
+
 ```sql
-SELECT * FROM persona p
+SELECT *
+FROM persona p
 WHERE (UPPER(TRIM(p.nombre)) = 'CARLOS' OR UPPER(TRIM(p.apellido)) = 'GARCÍA')
 ```
 
@@ -843,8 +1009,22 @@ Buscar personas que vivan en Guayaquil **o** que estén en el proyecto "Portal C
     "ciudad.nombre": {
       "comparador": "OR",
       "values": [
-        { "ciudad.nombre": { "comparador": "EQ", "values": ["Guayaquil"] } },
-        { "proyectos.nombre": { "comparador": "EQ", "values": ["Portal Ciudadano"] } }
+        {
+          "ciudad.nombre": {
+            "comparador": "EQ",
+            "values": [
+              "Guayaquil"
+            ]
+          }
+        },
+        {
+          "proyectos.nombre": {
+            "comparador": "EQ",
+            "values": [
+              "Portal Ciudadano"
+            ]
+          }
+        }
       ]
     }
   },
@@ -853,11 +1033,13 @@ Buscar personas que vivan en Guayaquil **o** que estén en el proyecto "Portal C
 ```
 
 **SQL:**
+
 ```sql
-SELECT DISTINCT p.* FROM persona p
-INNER JOIN ciudad c ON p.ciudad_id = c.id
-INNER JOIN persona_proyecto pp ON pp.persona_id = p.id
-INNER JOIN proyecto pr ON pp.proyecto_id = pr.id
+SELECT DISTINCT p.*
+FROM persona p
+         INNER JOIN ciudad c ON p.ciudad_id = c.id
+         INNER JOIN persona_proyecto pp ON pp.persona_id = p.id
+         INNER JOIN proyecto pr ON pp.proyecto_id = pr.id
 WHERE (UPPER(TRIM(c.nombre)) = 'GUAYAQUIL' OR UPPER(TRIM(pr.nombre)) = 'PORTAL CIUDADANO')
 ```
 
@@ -872,8 +1054,18 @@ Buscar personas cuyo nombre contenga "ar" **y** termine con "os":
     "nombre": {
       "comparador": "AND",
       "values": [
-        { "comparador": "LIKE", "values": ["ar"] },
-        { "comparador": "endsWith", "values": ["os"] }
+        {
+          "comparador": "LIKE",
+          "values": [
+            "ar"
+          ]
+        },
+        {
+          "comparador": "endsWith",
+          "values": [
+            "os"
+          ]
+        }
       ]
     }
   }
@@ -881,8 +1073,10 @@ Buscar personas cuyo nombre contenga "ar" **y** termine con "os":
 ```
 
 **SQL:**
+
 ```sql
-SELECT * FROM persona p
+SELECT *
+FROM persona p
 WHERE (UPPER(TRIM(p.nombre)) LIKE '%AR%' AND UPPER(TRIM(p.nombre)) LIKE '%OS')
 ```
 
@@ -898,25 +1092,41 @@ Buscar personas activas que sean de Guayaquil **o** Quito, y cuyo teléfono sea 
     "ciudad.nombre": {
       "comparador": "OR",
       "values": [
-        { "comparador": "EQ", "values": ["Guayaquil"] },
-        { "comparador": "EQ", "values": ["Quito"] }
+        {
+          "comparador": "EQ",
+          "values": [
+            "Guayaquil"
+          ]
+        },
+        {
+          "comparador": "EQ",
+          "values": [
+            "Quito"
+          ]
+        }
       ]
     },
     "telefonos.tipo": {
       "comparador": "EQ",
-      "values": ["MOVIL"]
+      "values": [
+        "MOVIL"
+      ]
     }
   },
   "distinct": true,
-  "orders": { "apellido": "ASC" }
+  "orders": {
+    "apellido": "ASC"
+  }
 }
 ```
 
 **SQL:**
+
 ```sql
-SELECT DISTINCT p.* FROM persona p
-INNER JOIN ciudad c ON p.ciudad_id = c.id
-INNER JOIN telefono t ON t.persona_id = p.id
+SELECT DISTINCT p.*
+FROM persona p
+         INNER JOIN ciudad c ON p.ciudad_id = c.id
+         INNER JOIN telefono t ON t.persona_id = p.id
 WHERE UPPER(TRIM(p.estado)) = 'A'
   AND (UPPER(TRIM(c.nombre)) = 'GUAYAQUIL' OR UPPER(TRIM(c.nombre)) = 'QUITO')
   AND UPPER(TRIM(t.tipo)) = 'MOVIL'
@@ -930,12 +1140,15 @@ ORDER BY p.apellido ASC
 Más eficiente que OFFSET para datasets grandes.
 
 **Primera página:**
+
 ```json
 POST /filters/findBy/page
 
 {
   "entity": "Persona",
-  "filters": { "estado": "A" },
+  "filters": {
+    "estado": "A"
+  },
   "seek": true,
   "cursorField": "id",
   "cursorDirection": "ASC",
@@ -944,10 +1157,13 @@ POST /filters/findBy/page
 ```
 
 **Siguiente página** (usando el último `id` recibido):
+
 ```json
 {
   "entity": "Persona",
-  "filters": { "estado": "A" },
+  "filters": {
+    "estado": "A"
+  },
   "seek": true,
   "cursorField": "id",
   "cursorDirection": "ASC",
@@ -1004,92 +1220,92 @@ POST /filters/eliminar/entiti
 
 ```java
 BusquedaModel busq = BusquedaModel.builder("Persona")
-    .where("estado", "A")
-    .order("apellido", "ASC")
-    .first(0)
-    .pageSize(20)
-    .build();
+        .where("estado", "A")
+        .order("apellido", "ASC")
+        .first(0)
+        .pageSize(20)
+        .build();
 ```
 
 ### Con WhereCondition
 
 ```java
 BusquedaModel busq = BusquedaModel.builder("Persona")
-    .whereCondition("cedula",
-        new WhereCondition("startsWith", Arrays.asList("0912")))
-    .whereCondition("fechaNac",
-        WhereCondition.between("1990-01-01", "1999-12-31"))
-    .whereCondition("estado",
-        WhereCondition.in(Arrays.asList("A", "P")))
-    .order("apellido", "ASC")
-    .first(0)
-    .pageSize(50)
-    .build();
+        .whereCondition("cedula",
+                new WhereCondition("startsWith", Arrays.asList("0912")))
+        .whereCondition("fechaNac",
+                WhereCondition.between("1990-01-01", "1999-12-31"))
+        .whereCondition("estado",
+                WhereCondition.in(Arrays.asList("A", "P")))
+        .order("apellido", "ASC")
+        .first(0)
+        .pageSize(50)
+        .build();
 ```
 
 ### Con Columns
 
 ```java
 BusquedaModel busq = BusquedaModel.builder("Persona")
-    .columns("id", "nombre", "apellido", "ciudad.nombre", "proyectos.nombre")
-    .whereCondition("proyectos.estado",
-        WhereCondition.eq("ACTIVO"))
-    .order("apellido", "ASC")
-    .first(0)
-    .pageSize(20)
-    .distinct(true)
-    .build();
+        .columns("id", "nombre", "apellido", "ciudad.nombre", "proyectos.nombre")
+        .whereCondition("proyectos.estado",
+                WhereCondition.eq("ACTIVO"))
+        .order("apellido", "ASC")
+        .first(0)
+        .pageSize(20)
+        .distinct(true)
+        .build();
 ```
 
 ### JOIN ManyToOne — filtrar por ciudad
 
 ```java
 BusquedaModel busq = BusquedaModel.builder("Persona")
-    .whereCondition("ciudad.provincia",
-        WhereCondition.eq("Guayas"))
-    .order("apellido", "ASC")
-    .build();
+        .whereCondition("ciudad.provincia",
+                WhereCondition.eq("Guayas"))
+        .order("apellido", "ASC")
+        .build();
 ```
 
 ### JOIN OneToMany — buscar por teléfono
 
 ```java
 BusquedaModel busq = BusquedaModel.builder("Persona")
-    .columns("id", "nombre", "telefonos.numero", "telefonos.tipo")
-    .whereCondition("telefonos.tipo",
-        WhereCondition.eq("MOVIL"))
-    .distinct(true)
-    .build();
+        .columns("id", "nombre", "telefonos.numero", "telefonos.tipo")
+        .whereCondition("telefonos.tipo",
+                WhereCondition.eq("MOVIL"))
+        .distinct(true)
+        .build();
 ```
 
 ### JOIN ManyToMany — buscar por proyecto
 
 ```java
 BusquedaModel busq = BusquedaModel.builder("Persona")
-    .whereCondition("proyectos.nombre",
-        new WhereCondition("LIKE", Arrays.asList("Portal")))
-    .order("apellido", "ASC")
-    .distinct(true)
-    .first(0)
-    .pageSize(20)
-    .build();
+        .whereCondition("proyectos.nombre",
+                new WhereCondition("LIKE", Arrays.asList("Portal")))
+        .order("apellido", "ASC")
+        .distinct(true)
+        .first(0)
+        .pageSize(20)
+        .build();
 ```
 
 ### Combinación de JOINs
 
 ```java
 BusquedaModel busq = BusquedaModel.builder("Persona")
-    .columns("nombre", "apellido", "ciudad.nombre",
-             "telefonos.numero", "proyectos.nombre")
-    .whereCondition("ciudad.provincia",
-        WhereCondition.eq("Guayas"))
-    .whereCondition("telefonos.tipo",
-        WhereCondition.eq("MOVIL"))
-    .whereCondition("proyectos.estado",
-        WhereCondition.eq("ACTIVO"))
-    .order("apellido", "ASC")
-    .distinct(true)
-    .build();
+        .columns("nombre", "apellido", "ciudad.nombre",
+                "telefonos.numero", "proyectos.nombre")
+        .whereCondition("ciudad.provincia",
+                WhereCondition.eq("Guayas"))
+        .whereCondition("telefonos.tipo",
+                WhereCondition.eq("MOVIL"))
+        .whereCondition("proyectos.estado",
+                WhereCondition.eq("ACTIVO"))
+        .order("apellido", "ASC")
+        .distinct(true)
+        .build();
 ```
 
 ### OR — mismo campo
@@ -1097,13 +1313,13 @@ BusquedaModel busq = BusquedaModel.builder("Persona")
 ```java
 // nombre que empiece con "Car" O con "Mar"
 BusquedaModel busq = BusquedaModel.builder("Persona")
-    .whereCondition("nombre",
-        new WhereCondition("OR", Arrays.asList(
-            new WhereCondition("startsWith", Arrays.asList("Car")),
-            new WhereCondition("startsWith", Arrays.asList("Mar"))
-        )))
-    .order("apellido", "ASC")
-    .build();
+                .whereCondition("nombre",
+                        new WhereCondition("OR", Arrays.asList(
+                                new WhereCondition("startsWith", Arrays.asList("Car")),
+                                new WhereCondition("startsWith", Arrays.asList("Mar"))
+                        )))
+                .order("apellido", "ASC")
+                .build();
 ```
 
 ### AND — mismo campo
@@ -1111,12 +1327,12 @@ BusquedaModel busq = BusquedaModel.builder("Persona")
 ```java
 // nombre que contenga "ar" Y termine con "os"
 BusquedaModel busq = BusquedaModel.builder("Persona")
-    .whereCondition("nombre",
-        new WhereCondition("AND", Arrays.asList(
-            new WhereCondition("LIKE", Arrays.asList("ar")),
-            new WhereCondition("endsWith", Arrays.asList("os"))
-        )))
-    .build();
+                .whereCondition("nombre",
+                        new WhereCondition("AND", Arrays.asList(
+                                new WhereCondition("LIKE", Arrays.asList("ar")),
+                                new WhereCondition("endsWith", Arrays.asList("os"))
+                        )))
+                .build();
 ```
 
 ### AND + OR combinados
@@ -1124,50 +1340,52 @@ BusquedaModel busq = BusquedaModel.builder("Persona")
 ```java
 // Personas activas de Guayaquil O Quito, con teléfono móvil
 BusquedaModel busq = BusquedaModel.builder("Persona")
-    .where("estado", "A")
-    .whereCondition("ciudad.nombre",
-        new WhereCondition("OR", Arrays.asList(
-            new WhereCondition("EQ", Arrays.asList("Guayaquil")),
-            new WhereCondition("EQ", Arrays.asList("Quito"))
-        )))
-    .whereCondition("telefonos.tipo",
-        WhereCondition.eq("MOVIL"))
-    .distinct(true)
-    .order("apellido", "ASC")
-    .build();
+                .where("estado", "A")
+                .whereCondition("ciudad.nombre",
+                        new WhereCondition("OR", Arrays.asList(
+                                new WhereCondition("EQ", Arrays.asList("Guayaquil")),
+                                new WhereCondition("EQ", Arrays.asList("Quito"))
+                        )))
+                .whereCondition("telefonos.tipo",
+                        WhereCondition.eq("MOVIL"))
+                .distinct(true)
+                .order("apellido", "ASC")
+                .build();
 ```
 
 ### Seek Pagination
 
 ```java
 BusquedaModel busq = BusquedaModel.builder("Persona")
-    .where("estado", "A")
-    .cursorField("id")
-    .cursorDirection("ASC")
-    .cursorValue(lastId)
-    .cursorIdValue(lastId)
-    .pageSize(50)
-    .build();
+        .where("estado", "A")
+        .cursorField("id")
+        .cursorDirection("ASC")
+        .cursorValue(lastId)
+        .cursorIdValue(lastId)
+        .pageSize(50)
+        .build();
 ```
 
 ### Único resultado
 
 ```java
 BusquedaModel busq = BusquedaModel.builder("Persona")
-    .where("cedula", "0912345678")
-    .unicoResultado(true)
-    .build();
+        .where("cedula", "0912345678")
+        .unicoResultado(true)
+        .build();
 ```
 
 ### Functions con Group By
 
 ```java
 BusquedaModel busq = BusquedaModel.builder("Persona")
-    .functions("ciudad.nombre", "ciudad.nombre")
-    .functions("count", "id")
-    .where("estado", "A")
-    .build();
-busq.setGroupsBy(Arrays.asList("ciudad.nombre"));
+        .functions("ciudad.nombre", "ciudad.nombre")
+        .functions("count", "id")
+        .where("estado", "A")
+        .build();
+busq.
+
+setGroupsBy(Arrays.asList("ciudad.nombre"));
 ```
 
 ---
@@ -1177,29 +1395,107 @@ busq.setGroupsBy(Arrays.asList("ciudad.nombre"));
 Configuración global para el parseo de fechas en `WhereCondition`:
 
 ```java
+
 @Configuration
 public class BuhoConfig {
 
     @PostConstruct
     void configureDates() {
         WhereCondition.setDateTimeSettings(
-            DateTimeSettings.builder()
-                .zoneId(ZoneId.of("America/Guayaquil"))
-                .addLocalDatePattern("yyyy-MM-dd")
-                .addLocalDatePattern("dd/MM/yyyy")
-                .addLocalDateTimePattern("yyyy-MM-dd'T'HH:mm:ss")
-                .addLocalDateTimePattern("dd/MM/yyyy HH:mm:ss")
-                .likeEscape('\\')
-                .endOfDayOnBetweenUpperBound(true)
-                .build()
+                DateTimeSettings.builder()
+                        .zoneId(ZoneId.of("America/Guayaquil"))
+                        .addLocalDatePattern("yyyy-MM-dd")
+                        .addLocalDatePattern("dd/MM/yyyy")
+                        .addLocalDateTimePattern("yyyy-MM-dd'T'HH:mm:ss")
+                        .addLocalDateTimePattern("dd/MM/yyyy HH:mm:ss")
+                        .likeEscape('\\')
+                        .endOfDayOnBetweenUpperBound(true)
+                        .build()
         );
     }
 }
 ```
 
-> Con `endOfDayOnBetweenUpperBound(true)`, un BETWEEN con fecha `"2024-12-31"` se interpreta como `2024-12-31 23:59:59.999` para el límite superior, garantizando que se incluya todo el día.
+> Con `endOfDayOnBetweenUpperBound(true)`, un BETWEEN con fecha `"2024-12-31"` se interpreta como `2024-12-31 23:59:59.999` para el límite superior, garantizando que se incluya
+> todo el día.
 
 ---
+
+## Arquitectura
+
+- `org.angbyte.config`, `resources`, `service`, `repositories`, `model`: búsquedas dinámicas (`BuhoAutoConfiguration`).
+- `org.angbyte.seguridad` (desde 1.0.17): filtro de token JWT para cualquier servicio que reciba tokens firmados con
+  HMAC (`SeguridadTokenAutoConfiguration`, apagado por defecto).
+
+## Filtro de token JWT (`org.angbyte.seguridad`)
+
+Con `buho.seguridad.exigir-token=true` se registra `TokenUsuarioFilter` (orden `HIGHEST_PRECEDENCE + 10`):
+
+- Lee el token del encabezado configurado (por omisión `Authorization: Bearer <JWT>`); valida firma HMAC, algoritmo
+  permitido (por omisión HS512) y `exp`.
+- Sin token válido: 401 con `{"<campo-mensaje>": "<mensaje-no-autorizado>"}` (y `WWW-Authenticate` cuando el token
+  viene en `Authorization`). `OPTIONS` y las rutas públicas pasan sin token.
+- El usuario sale del claim configurado (por omisión `sub`) y queda en el atributo `UsuarioActual.ATRIBUTO`. Si
+  `encabezado-usuario` no está vacío, la petición expone ese encabezado con el usuario del token (reemplaza el que
+  mande el cliente; WARN `[Seguridad]` si no coincide).
+- Lectura: `UsuarioActual.actual()`, `UsuarioActual.de(request)` o `UsuarioActual.verificado(request)`.
+- Si la aplicación declara un bean `VerificadorAcceso`, el filtro lo llama tras validar el token; su
+  `ResponseStatusException` (401/403/503) sale con el mismo formato JSON.
+
+| Clave | Por omisión | Qué hace |
+|-------|-------------|----------|
+| `buho.seguridad.exigir-token` | `false` | `true` activa el filtro. Sin clave con el filtro activo, la aplicación no arranca. |
+| `buho.seguridad.jwt.secret` | vacío | Clave HMAC compartida con el emisor de los tokens. Secreto: va por variable de entorno o servidor de configuración. |
+| `buho.seguridad.jwt.codificacion-clave` | `BASE64` | `BASE64` (permisivo, como jjwt 0.9) o `TEXTO` (bytes UTF-8 del secreto). |
+| `buho.seguridad.jwt.algoritmos` | `HS512` | Algoritmos aceptados, separados por coma: `HS256`, `HS384`, `HS512`. |
+| `buho.seguridad.jwt.claim-usuario` | `sub` | Claim del token con el usuario. |
+| `buho.seguridad.rutas-publicas` | `/actuator/**` | Patrones Ant (sin context-path, separados por coma) que no exigen token. |
+| `buho.seguridad.encabezado-token` | `Authorization` | Encabezado que trae el token. |
+| `buho.seguridad.prefijo-token` | `Bearer ` | Prefijo del valor (sin distinguir mayúsculas); vacío = el valor entero es el token. |
+| `buho.seguridad.encabezado-usuario` | `user` | Encabezado con el usuario del token que ven los controladores; vacío = no se toca ningún encabezado. |
+| `buho.seguridad.campo-mensaje` | `mensaje` | Campo del JSON de error. |
+| `buho.seguridad.mensaje-no-autorizado` | `No autorizado: token ausente, inválido o vencido` | Texto del 401. |
+
+Ejemplo:
+
+```yaml
+buho:
+  seguridad:
+    exigir-token: true
+    jwt:
+      secret: ${JWT_SECRET}          # nunca en el repositorio
+      algoritmos: HS256,HS512
+      claim-usuario: sub
+    rutas-publicas: /actuator/**,/publico/**
+    encabezado-usuario: X-Usuario
+    campo-mensaje: error
+```
+
+```java
+@Service
+public class AccesoPorRol implements VerificadorAcceso {   // opcional: chequeo tras validar el token
+    @Override
+    public void verificar(HttpServletRequest request, String usuario, String token) {
+        if (!tieneRol(usuario, "ventas")) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "No tiene permiso para esta opción.");
+        }
+    }
+}
+
+String usuario = UsuarioActual.actual();   // en cualquier capa, durante la petición
+```
+
+## Versiones
+
+Última: **1.0.18** (2026-12-02). Cambios de cada versión en [CHANGELOG.md](CHANGELOG.md).
+
+## Publicación
+
+1. `mvn -q test` en verde y versión nueva en `pom.xml`, `README.md` (Instalación y Versiones) y `CHANGELOG.md`.
+2. Firmar y publicar en Maven Central (`mvn -P release deploy` o el script de publicación del mantenedor).
+3. Sincronizar el repositorio público: se copian solo `src/main`, `src/test`, `pom.xml`, `README.md` y
+   `CHANGELOG.md`, se revisa que no haya direcciones internas, rutas locales ni secretos, y se crea el tag `vX.Y.Z`
+   con su GitHub Release (texto de esa versión del CHANGELOG).
 
 ## Requisitos
 

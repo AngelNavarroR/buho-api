@@ -1,0 +1,136 @@
+package org.angbyte.seguridad;
+
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/** Propiedades {@code buho.seguridad.*} del filtro de token; los valores por omisión están en cada campo. */
+@ConfigurationProperties(prefix = "buho.seguridad")
+public class SeguridadTokenProperties {
+
+    /** true registra {@link TokenUsuarioFilter}; por defecto apagado. */
+    private boolean exigirToken;
+    /** Patrones Ant (sin el context-path) que no exigen token. */
+    private List<String> rutasPublicas = new ArrayList<>(List.of("/actuator/**"));
+    /** Encabezado que trae el token. */
+    private String encabezadoToken = "Authorization";
+    /** Prefijo del valor del encabezado (sin distinguir mayúsculas); vacío = el valor entero es el token. */
+    private String prefijoToken = "Bearer ";
+    /** Encabezado que la petición expone con el usuario del token (reemplaza al del cliente); vacío = no se expone. */
+    private String encabezadoUsuario = "user";
+    /** Campo del JSON de error donde va el motivo. */
+    private String campoMensaje = "mensaje";
+    /** Motivo del 401. */
+    private String mensajeNoAutorizado = "No autorizado: token ausente, inválido o vencido";
+    private final Jwt jwt = new Jwt();
+
+    public boolean isExigirToken() {
+        return exigirToken;
+    }
+
+    public void setExigirToken(boolean exigirToken) {
+        this.exigirToken = exigirToken;
+    }
+
+    public List<String> getRutasPublicas() {
+        return rutasPublicas;
+    }
+
+    public void setRutasPublicas(List<String> rutasPublicas) {
+        this.rutasPublicas = rutasPublicas;
+    }
+
+    public String getEncabezadoToken() {
+        return encabezadoToken;
+    }
+
+    public void setEncabezadoToken(String encabezadoToken) {
+        this.encabezadoToken = encabezadoToken;
+    }
+
+    public String getPrefijoToken() {
+        return prefijoToken;
+    }
+
+    public void setPrefijoToken(String prefijoToken) {
+        this.prefijoToken = prefijoToken;
+    }
+
+    public String getEncabezadoUsuario() {
+        return encabezadoUsuario;
+    }
+
+    public void setEncabezadoUsuario(String encabezadoUsuario) {
+        this.encabezadoUsuario = encabezadoUsuario;
+    }
+
+    public String getCampoMensaje() {
+        return campoMensaje;
+    }
+
+    public void setCampoMensaje(String campoMensaje) {
+        this.campoMensaje = campoMensaje;
+    }
+
+    public String getMensajeNoAutorizado() {
+        return mensajeNoAutorizado;
+    }
+
+    public void setMensajeNoAutorizado(String mensajeNoAutorizado) {
+        this.mensajeNoAutorizado = mensajeNoAutorizado;
+    }
+
+    public Jwt getJwt() {
+        return jwt;
+    }
+
+    public static class Jwt {
+        /** Clave HMAC compartida con el emisor de los tokens (secreto). */
+        private String secret;
+        /** Cómo leer {@link #secret}: BASE64 (por omisión) o TEXTO. */
+        private TokenJwt.CodificacionClave codificacionClave = TokenJwt.CodificacionClave.BASE64;
+        /** Algoritmos aceptados (HS256, HS384, HS512). */
+        private List<String> algoritmos = new ArrayList<>(List.of("HS512"));
+        /** Claim con el usuario. */
+        private String claimUsuario = "sub";
+
+        public String getSecret() {
+            return secret;
+        }
+
+        public void setSecret(String secret) {
+            this.secret = secret;
+        }
+
+        public TokenJwt.CodificacionClave getCodificacionClave() {
+            return codificacionClave;
+        }
+
+        public void setCodificacionClave(TokenJwt.CodificacionClave codificacionClave) {
+            this.codificacionClave = codificacionClave;
+        }
+
+        public List<String> getAlgoritmos() {
+            return algoritmos;
+        }
+
+        public void setAlgoritmos(List<String> algoritmos) {
+            this.algoritmos = algoritmos;
+        }
+
+        public String getClaimUsuario() {
+            return claimUsuario;
+        }
+
+        public void setClaimUsuario(String claimUsuario) {
+            this.claimUsuario = claimUsuario;
+        }
+
+        @Override
+        public String toString() {
+            return "Jwt[secret=" + (secret == null || secret.isBlank() ? "vacío" : "****") + ", codificacionClave="
+                    + codificacionClave + ", algoritmos=" + algoritmos + ", claimUsuario=" + claimUsuario + "]";
+        }
+    }
+}

@@ -21,6 +21,7 @@ import java.util.logging.Logger;
 @RestController()
 @RequestMapping("${buho.path:/filters}")
 public class BuhoApi {
+
     private static final Logger LOG = Logger.getLogger(BuhoApi.class.getName());
     private final BuhoService service;
 
@@ -31,7 +32,6 @@ public class BuhoApi {
         this.service = service;
     }
 
-
     /**
      * Find by response entity.
      *
@@ -39,15 +39,14 @@ public class BuhoApi {
      * @return the response entity
      */
     @PostMapping(value = "/findBy", produces = "application/json")
-    public ResponseEntity<?> findBy(@RequestBody BusquedaModel data, HttpServletRequest request, HttpServletResponse response) {
+    public ResponseEntity<?> findBy(@RequestBody(required = false) BusquedaModel data, HttpServletRequest request, HttpServletResponse response) {
         MultiValueMap<String, String> headers = new LinkedMultiValueMap<>();
         Object result = null;
         try {
-            System.out.println("Ejecutando solictud de '/findBy' " + request.getRemoteHost());
             result = this.service.findAllDinamic(data);
-            LOG.log(Level.INFO, "/busquedas/findBy: " + data + " result = {0}", (result == null) ? "null" : "Con datos");
+            Utilities.logs(this, data, request, result);
         } catch (Exception e) {
-            LOG.log(Level.SEVERE, "/busquedas/findBy: " + data, e);
+            LOG.log(Level.SEVERE, request.getRequestURI() + ": " + data, e);
             headers.add("error", e.getMessage());
             return new ResponseEntity<>(headers, HttpStatus.CONFLICT);
         }
@@ -59,9 +58,8 @@ public class BuhoApi {
         MultiValueMap<String, String> headers = new LinkedMultiValueMap<>();
         Object result = null;
         try {
-            System.out.println("Ejecutando solictud de '/findBy/page' " + request.getRemoteHost());
             result = this.service.findAllDinamic(data, headers);
-            LOG.log(Level.INFO, "/busquedas/findBy: " + data + " result = " + ((result == null) ? "null" : "Con datos"));
+            Utilities.logs(this, data, request, result);
         } catch (Exception e) {
             LOG.log(Level.SEVERE, "/busquedas/findBy/page" + data, e);
             headers.add("error", e.getMessage());
@@ -70,27 +68,29 @@ public class BuhoApi {
         return new ResponseEntity<>(result, headers, HttpStatus.OK);
     }
 
-
     @PostMapping(value = "/findBy/count", produces = "application/json")
-    public ResponseEntity<?> findByCount(@RequestBody BusquedaModel data) {
+    public ResponseEntity<Long> findByCount(@RequestBody BusquedaModel data, HttpServletRequest request, HttpServletResponse response) {
         MultiValueMap<String, String> headers = new LinkedMultiValueMap<>();
-        Object result = null;
+        Long result = 0L;
         try {
-            result = this.service.findAllDinamic(data, headers);
+            result = this.service.count(data, headers);
+            Utilities.logs(this, data, request, result);
         } catch (Exception e) {
             LOG.log(Level.SEVERE, "/busquedas/findBy/count: " + data, e);
             headers.add("error", e.getMessage());
+//            ResponseEntity.internalServerError().body(headers);
             return new ResponseEntity<>(headers, HttpStatus.CONFLICT);
         }
         return new ResponseEntity<>(result, headers, HttpStatus.OK);
     }
 
     @PostMapping(value = "/findBy/max", produces = "application/json")
-    public ResponseEntity<?> findByMax(@RequestBody BusquedaModel data) {
+    public ResponseEntity<?> findByMax(@RequestBody BusquedaModel data, HttpServletRequest request, HttpServletResponse response) {
         MultiValueMap<String, String> headers = new LinkedMultiValueMap<>();
         Long result = null;
         try {
             result = this.service.max(data, headers);
+            Utilities.logs(this, data, request, result);
         } catch (Exception e) {
             LOG.log(Level.SEVERE, "/busquedas/findBy/max: " + data, e);
             headers.add("error", e.getMessage());
@@ -100,10 +100,11 @@ public class BuhoApi {
     }
 
     @PostMapping(value = "/findBy/exists", produces = "application/json")
-    public ResponseEntity<?> findByExiste(@RequestBody BusquedaModel data) {
+    public ResponseEntity<?> findByExiste(@RequestBody BusquedaModel data, HttpServletRequest request, HttpServletResponse response) {
         Boolean result = false;
         try {
             result = this.service.existe(data);
+            Utilities.logs(this, data, request, result);
         } catch (Exception e) {
             LOG.log(Level.SEVERE, "", e);
             return new ResponseEntity<>(HttpStatus.CONFLICT);
@@ -112,10 +113,11 @@ public class BuhoApi {
     }
 
     @PostMapping(value = "/save/entiti", produces = "application/json")
-    public ResponseEntity<?> saveEntiti(@RequestBody GuardarModel data) {
+    public ResponseEntity<?> saveEntiti(@RequestBody GuardarModel data, HttpServletRequest request, HttpServletResponse response) {
         Object result = null;
         try {
             result = this.service.saveEntiti(data);
+            Utilities.logs(this, data, request, result);
         } catch (Exception e) {
             LOG.log(Level.SEVERE, "", e);
 //            headers.add("error", e.getMessage());
@@ -125,13 +127,14 @@ public class BuhoApi {
     }
 
     @PostMapping(value = "/save/entiti/map", produces = "application/json")
-    public ResponseEntity<?> saveEntitiMap(@RequestBody GuardarModel data) {
+    public ResponseEntity<?> saveEntitiMap(@RequestBody GuardarModel data, HttpServletRequest request, HttpServletResponse response) {
         Object result = null;
         try {
             if (data.getDataMap() != null) {
                 data.setData(Utilities.toJson(data.getDataMap()));
             }
             result = this.service.saveEntiti(data);
+            Utilities.logs(this, data, request, result);
         } catch (Exception e) {
             LOG.log(Level.SEVERE, "", e);
 //            headers.add("error", e.getMessage());
@@ -141,10 +144,11 @@ public class BuhoApi {
     }
 
     @PostMapping(value = "/eliminar/entiti", produces = "application/json")
-    public ResponseEntity<?> eliminar(@RequestBody GuardarModel data) {
+    public ResponseEntity<?> eliminar(@RequestBody GuardarModel data, HttpServletRequest request, HttpServletResponse response) {
         Object result = null;
         try {
             result = this.service.delete(data);
+            Utilities.logs(this, data, request, result);
         } catch (Exception e) {
             LOG.log(Level.SEVERE, "", e);
             return new ResponseEntity<>(HttpStatus.CONFLICT);

@@ -15,17 +15,17 @@ public interface BuhoPersistable {
      *
      * @param filtros Modelo con los datos para la busqueda
      * @param <T>     Cualquier tipo de dato
-     * @return Listado con los registro encontrado, si el un multiselect devuelve un listado Map<Strng, Object>, caso contrario el listado de la misma entidad.
+     * @return Listado con los registros encontrados, si es un multiselect devuelve un listado Map, caso contrario el listado de la misma entidad.
      */
     <T> List<T> findAllDinamic(BusquedaModel filtros);
 
     /**
      * Implementación para la busqueda dinamica
      *
-     * @param busq      Modelo con los datos para la busqueda
-     * @param headers   Parametro para agregar en el Header de la respuesta el rootSize con el conteo de los datos encontrados en la consulta.
-     * @param <T>       Cualquier tipo de dato
-     * @return Listado con los registro encontrado, si el un multiselect devuelve un listado Map<Strng, Object>, caso contrario el listado de la misma entidad.
+     * @param busq    Modelo con los datos para la busqueda
+     * @param headers Parametro para agregar en el Header de la respuesta el rootSize con el conteo de los datos encontrados en la consulta.
+     * @param <T>     Cualquier tipo de dato
+     * @return Listado con los registros encontrados, si es un multiselect devuelve un listado Map, caso contrario el listado de la misma entidad.
      */
     <T> List<T> findAllDinamic(BusquedaModel busq, MultiValueMap<String, String> headers);
 
@@ -36,28 +36,35 @@ public interface BuhoPersistable {
      * @param headers
      * @return
      */
-    public Object findAllFunction(BusquedaModel busq, MultiValueMap<String, String> headers);
+    Object findAllFunction(BusquedaModel busq, MultiValueMap<String, String> headers);
 
-    public Respuesta save(GuardarModel model);
+    Respuesta save(GuardarModel model);
 
-    public Object update(Object entity);
-    
+    Object saveUpdate(Object entity);
+
+    Collection saveAll(Collection list);
+
+    Object update(Object entity);
+
     /**
      * Busca si la clave existe en cache del persistencia del hibernate.
      *
      * @param nameClazz Nombre de clase a buscar
      * @return Class
      */
-    public Class getEntityClass(String nameClazz);
+    Class getEntityClass(String nameClazz);
 
-    public Object saveEntity(Object entity);
+    Object saveEntity(Object entity);
 
     Long max(BusquedaModel data);
 
-    public boolean deleteModelAll(GuardarModel model);
+    boolean deleteModelAll(GuardarModel model);
 
-    public boolean deleteAll(Collection list);
+    boolean deleteAll(Collection list);
 
-    public boolean exists(BusquedaModel busq);
+    Object find(BusquedaModel busq);
 
+    boolean exists(BusquedaModel busq);
+
+    Long count(BusquedaModel data);
 }

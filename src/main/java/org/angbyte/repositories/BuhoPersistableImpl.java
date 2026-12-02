@@ -12,13 +12,16 @@ import org.angbyte.model.BusquedaModel;
 import org.angbyte.model.EjecucionFuncion;
 import org.angbyte.model.GuardarModel;
 import org.angbyte.model.Respuesta;
+import org.angbyte.utils.AvisoIndice;
 import org.angbyte.utils.BuhoCache;
 import org.angbyte.utils.Messages;
 import org.angbyte.utils.Utilities;
 import org.antlr.v4.runtime.misc.NotNull;
 import org.hibernate.Hibernate;
 import org.mapstruct.Mapper;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.config.BeanDefinition;
+import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.ClassPathScanningCandidateComponentProvider;
 import org.springframework.core.type.filter.AnnotationTypeFilter;
 import org.springframework.stereotype.Repository;
@@ -50,8 +53,19 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
     private final BuhoCache cache;
     @PersistenceContext
     private EntityManager entityManager;
-    private Map<Long, Map<String, Object>> joinMappings;
     private Map<Long, Map<String, EntityType>> entityTypes;
+    /**
+     * Cache de conteo (mejora #count, sin triggers): evita re-ejecutar el COUNT cuando ni los
+     * filtros ni los datos de la tabla cambiaron. Clave = entidad|hashFiltros, valor =
+     * [tokenCambio, total]. El token de cambio sale de pg_stat_user_tables: cualquier
+     * INSERT/UPDATE/DELETE sobre la tabla (incluso externo a la app) lo modifica e invalida
+     * la entrada de forma natural, así que el lazy aprovecha el cache sin polling ni socket.
+     */
+    private final Map<String, long[]> countCache = new java.util.concurrent.ConcurrentHashMap<>();
+    private Map<Long, Map<String, Object>> joinMappings;
+    @Autowired
+    private ApplicationContext applicationContext;
+
 
     public BuhoPersistableImpl(BuhoCache cache, BuhoProperties buhoProperties) {
         this.cache = cache;
@@ -64,8 +78,10 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
     @PostConstruct
     public void init() {
         refreshEntityModelCache(null);
-        joinMappings = new LinkedHashMap<>();
-        entityTypes = new LinkedHashMap<>();
+        // Bean singleton: lo tocan todas las peticiones a la vez. Con LinkedHashMap saltaba
+        // ConcurrentModificationException en computeIfAbsent (PROD 29-sep-2026).
+        joinMappings = new java.util.concurrent.ConcurrentHashMap<>();
+        entityTypes = new java.util.concurrent.ConcurrentHashMap<>();
     }
 
     protected EntityManager getEntityManager() {
@@ -74,8 +90,18 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
 
     @NotNull
     protected Long getIdTrans() {
-        return (long) (Math.random() * 100000);
+        // Unico por peticion: con Math.random() dos peticiones simultaneas podian compartir id y pisarse los joins.
+        long id = SECUENCIA_TRANS.incrementAndGet();
+        if ((id & 1023) == 0) {
+            // Purga lo que no se limpio (excepciones, getEntityClass/saveUpdate): peticiones de hace >5000 ids ya terminaron.
+            long limite = id - 5000;
+            joinMappings.keySet().removeIf(k -> k < limite);
+            entityTypes.keySet().removeIf(k -> k < limite);
+        }
+        return id;
     }
+
+    private static final java.util.concurrent.atomic.AtomicLong SECUENCIA_TRANS = new java.util.concurrent.atomic.AtomicLong();
 
     /**
      * Refreshes the cache with entity models from the EntityManager.
@@ -124,19 +150,6 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
     }
 
     private EntityType<?> getEntityTypeFromCache(String entityName, Long idTrans) {
-        // ═══════════════════════════════════════════════════════════════
-        // FIX: Usar entityName como segunda clave del cache.
-        //
-        // ANTES: entityTypes era Map<Long, EntityType> — UNA sola entidad
-        // por transacción. Si la query involucraba JOINs (ej:
-        // CatEscrituraPropietario → propietario → predio → claveCat),
-        // la primera entidad cacheada (CatEscrituraPropietario) se
-        // retornaba para TODAS las búsquedas → getAttribute("claveCat")
-        // fallaba en CatEscrituraPropietario en vez de buscarlo en CatPredio.
-        //
-        // AHORA: entityTypes es Map<Long, Map<String, EntityType>>,
-        // permite cachear múltiples EntityTypes por transacción.
-        // ═══════════════════════════════════════════════════════════════
         Map<String, EntityType> transCache = entityTypes.computeIfAbsent(idTrans, k -> new LinkedHashMap<>());
         if (transCache.containsKey(entityName)) {
             return transCache.get(entityName);
@@ -360,25 +373,25 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
         } else {
             if (Boolean.TRUE.equals(busq.getResolverDto())) {
                 try {
-                    ClassPathScanningCandidateComponentProvider scanner = new ClassPathScanningCandidateComponentProvider(true);
-                    scanner.addIncludeFilter(new AnnotationTypeFilter(Mapper.class));
+                    Map<String, Object> mappers = applicationContext.getBeansWithAnnotation(Mapper.class);
 
-                    for (BeanDefinition bd : scanner.findCandidateComponents("org.ventanilla.interna.mappers")) {
-                        Class aClass = Class.forName(bd.getBeanClassName());
-                        String classMapper = busq.getEntity() + "Mapper";
+                    String classMapper = busq.getEntity() + "Mapper";
+                    for (Map.Entry<String, Object> entry : mappers.entrySet()) {
+                        Object instance = entry.getValue();
+                        Class<?> aClass = instance.getClass();
+
+                        if (aClass.getName().contains("$$")) {
+                            aClass = aClass.getSuperclass();
+                        }
+
                         if (aClass.getSimpleName().startsWith(classMapper)) {
-                            Object instance = aClass.newInstance();
-                            Method[] method = aClass.getMethods();
-                            for (Method m : method) {
+                            for (Method m : aClass.getMethods()) {
                                 Class<?>[] types = m.getParameterTypes();
-                                if ("toDto".equals(m.getName()) && types[0].equals(List.class)) {
-                                    System.out.println(aClass.getSimpleName() + " Encontrado " + m + " Lista toDto: " + (tuples == null ? "0" : tuples.size()));
-                                    List rsdto = (List) m.invoke(instance, tuples);
-                                    return rsdto;
+                                if ("toDto".equals(m.getName()) && types.length > 0 && types[0].equals(List.class)) {
+                                    System.out.println(aClass.getSimpleName() + " Encontrado " + m);
+                                    return (List) m.invoke(instance, tuples);
                                 }
-
                             }
-
                         }
                     }
                 } catch (Exception e) {
@@ -792,11 +805,19 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                 metaField = o.getAttribute(nameField);
                 path = join.get(nameField);
                 if (metaField.getJavaType().equals(String.class) || metaField.getJavaType().equals(Character.class)) {
-                    if (condicion.getTrim()) {
-                        path = builder.trim(builder.upper(join.get(nameField)));
-                    } else {
-                        path = builder.upper(join.get(nameField));
+                    // Respeta las banderas upper/trim de la condición. Antes SIEMPRE aplicaba upper
+                    // (ignoraba el flag) y, además, el LIKE volvía a envolver el path en upper -> doble
+                    // upper (upper(trim(upper(col)))) no-sargable. Ahora: upper sólo si upper=true,
+                    // trim sólo si trim=true. El valor (getValueLikes/normalize) ya respeta las mismas
+                    // banderas, así que la comparación queda consistente.
+                    Expression col = join.get(nameField);
+                    if (Boolean.TRUE.equals(condicion.getUpper())) {
+                        col = builder.upper(col);
                     }
+                    if (Boolean.TRUE.equals(condicion.getTrim())) {
+                        col = builder.trim(col);
+                    }
+                    path = col;
                 }
             }
             if (condicion == null || condicion.getComparador() == null) {
@@ -805,6 +826,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
             }
             switch (condicion.getComparador().toUpperCase()) {
                 case "NOTEQUAL":
+                case "NOT_EQUAL":
                 case "NE":
                     List<Object> l = condicion.getValuesCast(metaField.getJavaType());
                     if (l.size() > 1) {
@@ -815,14 +837,18 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                 case "IN":
                     return join.get(nameField).in(condicion.getValuesCast(metaField.getJavaType()));
                 case "NOTIN":
+                case "NOT_IN":
                     return join.get(nameField).in(condicion.getValuesCast(metaField.getJavaType())).not();
                 case "NOTLIKE":
+                case "NOT_LIKE":
                 case "NOTCONTAINS":
+                case "NOT_CONTAINS":
                     return getPredicatelLike(idTrans, builder, nameField, join, condicion, from, path, 1, true, condicionPrin);
                 case "LIKE":
                 case "CONTAINS":
-                    return builder.like(builder.upper(path), condicion.getValueLikes());
+                    return builder.like(path, condicion.getValueLikes());
                 case "STARTSWITH":
+                case "STARTS_WITH":
                     if (metaField.getJavaType() == String.class) {
                         boolean negado = false;
                         if (condicionPrin != null && condicionPrin.getComparador() != null) {
@@ -853,6 +879,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
 
                     }
                 case "ENDSWITH":
+                case "ENDS_WITH":
                     boolean negado1 = false;
                     if (condicionPrin != null && condicionPrin.getComparador() != null) {
                         if ("NOTLIKE".equalsIgnoreCase(condicionPrin.getComparador()) || "NOTCONTAINS".equalsIgnoreCase(condicionPrin.getComparador())) {
@@ -889,12 +916,16 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                     List<Object> valuesCast = condicion.getValuesCast(metaField.getJavaType());
                     return builder.between(path, (Comparable) valuesCast.get(0), (Comparable) valuesCast.get(1));
                 case "ISNULL":
+                case "IS_NULL":
                     return builder.isNull(path);
                 case "ISNOTNULL":
+                case "IS_NOT_NULL":
                     return builder.isNotNull(path);
                 case "ISEMPTY":
+                case "IS_EMPTY":
                     return builder.isEmpty(path);
                 case "ISNOTEMPTY":
+                case "IS_NOT_EMPTY":
                     return builder.isNotEmpty(path);
                 case "CASE":
                     List<Predicate> conds = new ArrayList<>(condicion.getValues().size());
@@ -1056,23 +1087,17 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                 if (ob instanceof Map) {
                     pred.add(this.getPredicateField(idTrans, builder, nameField, join, (BusquedaModel.WhereCondition) Utilities.toObjectFromJson(Utilities.toJson(ob), BusquedaModel.WhereCondition.class), from, condicionPrin));
                 } else {
-                    if (!negado) {
-                        if (i == 1) {
-                            pred.add(builder.like(builder.upper(path), (ob.toString().endsWith("%") ? ob.toString().toUpperCase() : ob.toString().toUpperCase().concat("%"))));
-                        } else if (i == 2) {
-                            pred.add(builder.like(builder.upper(path), (ob.toString().startsWith("%") ? ob.toString().toUpperCase() : "%".concat(ob.toString().toUpperCase()))));
-                        } else {
-                            pred.add(builder.like(builder.upper(path), (ob.toString().contains("%") ? ob.toString().toUpperCase() : "%".concat(ob.toString().toUpperCase()).concat("%"))));
-                        }
+                    // upper del valor sólo si la condición lo pide (consistente con el path).
+                    String s = Boolean.TRUE.equals(condicion.getUpper()) ? ob.toString().toUpperCase() : ob.toString();
+                    String patron;
+                    if (i == 1) {
+                        patron = s.endsWith("%") ? s : s.concat("%");
+                    } else if (i == 2) {
+                        patron = s.startsWith("%") ? s : "%".concat(s);
                     } else {
-                        if (i == 1) {
-                            pred.add(builder.notLike(builder.upper(path), (ob.toString().endsWith("%") ? ob.toString().toUpperCase() : ob.toString().toUpperCase().concat("%"))));
-                        } else if (i == 2) {
-                            pred.add(builder.notLike(builder.upper(path), (ob.toString().startsWith("%") ? ob.toString().toUpperCase() : "%".concat(ob.toString().toUpperCase()))));
-                        } else {
-                            pred.add(builder.notLike(builder.upper(path), (ob.toString().contains("%") ? ob.toString().toUpperCase() : "%".concat(ob.toString().toUpperCase()).concat("%"))));
-                        }
+                        patron = s.contains("%") ? s : "%".concat(s).concat("%");
                     }
+                    pred.add(negado ? builder.notLike(path, patron) : builder.like(path, patron));
                 }
             }
             LOGGER.log(Level.INFO, "negado " + negado + " pred " + pred.size());
@@ -1087,22 +1112,24 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                 return getPredicatelLike(idTrans, builder, nameField, join, (BusquedaModel.WhereCondition) Utilities.toObjectFromJson(Utilities.toJson(vd), BusquedaModel.WhereCondition.class), from, path, i, negado, condicion);
             } else {
                 String v = condicion.getValues().get(0).toString();
-                v = v.toUpperCase();
+                if (Boolean.TRUE.equals(condicion.getUpper())) {
+                    v = v.toUpperCase();
+                }
                 if (!negado) {
                     if (i == 1) {
-                        return builder.like(builder.upper(path), (v.endsWith("%") ? v : v.concat("%")));
+                        return builder.like(path, (v.endsWith("%") ? v : v.concat("%")));
                     } else if (i == 2) {
-                        return builder.like(builder.upper(path), (v.startsWith("%") ? v : "%".concat(v)));
+                        return builder.like(path, (v.startsWith("%") ? v : "%".concat(v)));
                     } else {
-                        return builder.like(builder.upper(path), (v.contains("%") ? v : "%".concat(v).concat("%")));
+                        return builder.like(path, (v.contains("%") ? v : "%".concat(v).concat("%")));
                     }
                 } else {
                     if (i == 1) {
-                        return builder.notLike(builder.upper(path), (v.endsWith("%") ? v : v.concat("%")));
+                        return builder.notLike(path, (v.endsWith("%") ? v : v.concat("%")));
                     } else if (i == 2) {
-                        return builder.notLike(builder.upper(path), (v.startsWith("%") ? v : "%".concat(v)));
+                        return builder.notLike(path, (v.startsWith("%") ? v : "%".concat(v)));
                     } else {
-                        return builder.notLike(builder.upper(path), (v.contains("%") ? v : "%".concat(v).concat("%")));
+                        return builder.notLike(path, (v.contains("%") ? v : "%".concat(v).concat("%")));
                     }
                 }
             }
@@ -1246,8 +1273,12 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
             }
             return Optional.ofNullable(resultList);
         } catch (Exception e) {
+            // NO se devuelve Optional.empty() ante un fallo: un timeout o un SQL invalido
+            // acabarian viajando al cliente como una lista VACIA, indistinguible de "no hay
+            // datos". La excepcion sube para que la capa REST responda 409 con el motivo.
+            // Optional.empty() queda reservado para lo que de verdad no tiene resultados.
             LOGGER.log(Level.SEVERE, "Error executing dynamic query", e);
-            return Optional.empty();
+            throw e instanceof RuntimeException ? (RuntimeException) e : new IllegalStateException(e.getMessage(), e);
         }
     }
 
@@ -1270,6 +1301,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
      */
     public <T> List<T> findAllDinamic(BusquedaModel searchCriteria, MultiValueMap<String, String> headers) {
         String nameClazz = searchCriteria.getEntity();
+        long inicioMillis = System.currentTimeMillis();
         try {
             Long idTrans = getIdTrans();
             EntityType o = getEntityTypeFromCache(nameClazz, idTrans);
@@ -1291,18 +1323,37 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                 return null;
             }
             CriteriaBuilder builder = this.getEntityManager().getCriteriaBuilder();
-            List resultList = null;
+            // Arranca en lista VACIA, no en null: una busqueda sin resultados es un resultado
+            // legitimo y tiene que llegar al cliente como [] con rootSize 0. Devolviendo null, el
+            // controlador responde 200 con el CUERPO VACIO, que el cliente no puede distinguir de
+            // un error -- y quien pinta una grilla se queda con el total y las filas de la
+            // busqueda anterior en pantalla.
+            List resultList = new ArrayList<>();
             Optional<List<Object>> optionalObjects = findAllDynamic(searchCriteria);
             if (optionalObjects.isPresent()) {
                 resultList = optionalObjects.get();
             }
             Utilities.logs(this, "Datos procesados ", resultList);
-            // Para realizar el conteo
-            count = countData(searchCriteria, builder, domainClass, idTrans);
+            // Conteo (#1): se evita el COUNT cuando el resultado cabe en una sola página
+            // (vacío, página única o última página): si la página NO vino llena, el total es
+            // first + tamaño y no hace falta un COUNT extra. El COUNT completo sobre tablas
+            // grandes con filtros no-sargables es caro; sólo se ejecuta si la página vino LLENA
+            // (puede haber más filas).
+            int firstOff = searchCriteria.getFirst() != null ? searchCriteria.getFirst() : 0;
+            Integer pageSize = searchCriteria.getPageSize();
+            int pageRows = resultList != null ? resultList.size() : 0;
+            if (pageSize == null || pageSize <= 0 || pageRows < pageSize) {
+                count = (long) (firstOff + pageRows);
+            } else {
+                // Página LLENA: el total real requiere COUNT. Se reutiliza el último COUNT
+                // mientras la tabla no haya cambiado (token pg_stat_user_tables, sin trigger).
+                count = cachedCount(searchCriteria, builder, domainClass, idTrans);
+            }
             if (headers != null) {
                 headers.add("rootSize", (count == null ? "0" : count.toString()));
             }
             Utilities.logs(this, "Registros encontrados", count);
+            revisarIndiceSiVaLenta(searchCriteria, domainClass, System.currentTimeMillis() - inicioMillis);
             removeTranssaction(idTrans);
             return resultList;
         } catch (Exception e) {
@@ -1310,6 +1361,90 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
             LOGGER.log(Level.SEVERE, "", e);
             headers.add("Error", e.getMessage());
             return null;
+        }
+    }
+
+    /**
+     * Si la busqueda tardo mas de lo tolerable, revisa si le falta un indice y lo dice en el log.
+     *
+     * <p>Se apoya en {@link AvisoIndice}, que mira {@code pg_indexes} y solo escribe cuando NINGUN
+     * indice case con (columnas filtradas por igualdad + columnas de orden). El umbral es
+     * {@code buho.aviso-indice-millis} (1500 ms por defecto, 0 lo desactiva).
+     *
+     * <p>Solo se miran filtros y ordenes sobre columnas PROPIAS de la entidad: una ruta con punto
+     * apunta a otra tabla por un join y no entra en un indice de esta.
+     */
+    private void revisarIndiceSiVaLenta(BusquedaModel searchCriteria, Class domainClass, long millis) {
+        try {
+            long umbral = buhoProperties == null ? 0L : buhoProperties.getAvisoIndiceMillis();
+            if (umbral <= 0 || millis < umbral) {
+                return;
+            }
+            List<String> columnasEq = new ArrayList<>();
+            List<String> noSargables = new ArrayList<>();
+            // Columna fisica -> valor unico por el que se filtra. Solo se rellena cuando el filtro
+            // trae UN valor y va sin upper/trim, que es cuando un indice parcial podria usarse.
+            Map<String, String> valorFijo = new LinkedHashMap<>();
+            if (searchCriteria.getFilters() != null) {
+                for (Map.Entry<String, Object> e : searchCriteria.getFilters().entrySet()) {
+                    Object v = e.getValue();
+                    boolean igualdad = true;
+                    boolean sargable = true;
+                    List<Object> valores = null;
+                    if (v instanceof BusquedaModel.WhereCondition) {
+                        BusquedaModel.WhereCondition wc = (BusquedaModel.WhereCondition) v;
+                        String comp = wc.getComparador();
+                        igualdad = comp == null || "EQ".equalsIgnoreCase(comp) || "IN".equalsIgnoreCase(comp);
+                        sargable = !Boolean.TRUE.equals(wc.getUpper()) && !Boolean.TRUE.equals(wc.getTrim());
+                        valores = wc.getValues();
+                    }
+                    if (!igualdad) {
+                        continue; // un LIKE o un rango no sirven de prefijo del indice
+                    }
+                    String col = AvisoIndice.columnaDe(domainClass, e.getKey());
+                    if (col == null) {
+                        continue;
+                    }
+                    columnasEq.add(col);
+                    if (!sargable) {
+                        noSargables.add(col);
+                    } else if (valores != null && valores.size() == 1 && valores.get(0) != null) {
+                        valorFijo.put(col, String.valueOf(valores.get(0)));
+                    }
+                }
+            }
+            List<String> columnasOrden = new ArrayList<>();
+            if (searchCriteria.getOrders() != null) {
+                for (String campo : searchCriteria.getOrders().keySet()) {
+                    String col = AvisoIndice.columnaDe(domainClass, campo);
+                    if (col != null) {
+                        columnasOrden.add(col);
+                    }
+                }
+            }
+            Table t = (Table) domainClass.getAnnotation(Table.class);
+            String tabla = (t != null && t.name() != null && !t.name().isEmpty())
+                    ? t.name() : domainClass.getSimpleName().toLowerCase();
+            String esquema = (t != null && t.schema() != null && !t.schema().isEmpty()) ? t.schema() : null;
+            if (!noSargables.isEmpty()) {
+                // Con upper()/trim() encima de la columna NINGUN indice sobre ella puede usarse, ni
+                // el compuesto ni el parcial: proponer uno seria mandar a crear algo que no se va a
+                // usar. Medido en tesoreria.liquidacion (11,9 M): trim(upper(estado))=? tarda
+                // 15.614 ms y estado=? tarda 0,159 ms, con el mismo indice disponible. Asi que aqui
+                // lo que sobra no es el indice, es el upper/trim.
+                LOGGER.log(Level.WARNING,
+                        "Busqueda lenta ({0} ms) sobre {1}: el filtro por {2} viaja con upper/trim,"
+                                + " asi que la columna va envuelta en funciones y ningun indice sobre"
+                                + " ella sirve. En columnas de codigo o estado el filtro debe ir con"
+                                + " upper=false y trim=false; el upper/trim solo tiene sentido en"
+                                + " texto que escribe una persona.",
+                        new Object[]{millis, (esquema == null ? tabla : esquema + "." + tabla), noSargables});
+                return;
+            }
+            AvisoIndice.revisar(getEntityManager(), esquema, tabla, columnasEq, columnasOrden,
+                    valorFijo, millis);
+        } catch (Exception e) {
+            LOGGER.log(Level.FINE, "No se pudo revisar el indice", e);
         }
     }
 
@@ -1329,6 +1464,74 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
         }
         count = this.getEntityManager().createQuery(countQuery).getSingleResult();
         return count;
+    }
+
+    /**
+     * Conteo con cache invalidada por cambios de la tabla, SIN triggers (mejora #count).
+     * Reutiliza el último COUNT mientras el token de cambio (pg_stat_user_tables) no varíe.
+     * Si no se puede obtener el token (no-Postgres, sin permisos, sin stats, nombre de tabla
+     * ambiguo) cuenta directo sin cachear: nunca devuelve un total potencialmente obsoleto.
+     */
+    private Long cachedCount(BusquedaModel searchCriteria, CriteriaBuilder builder, Class domainClass, Long idTrans) {
+        long token = changeToken(domainClass);
+        if (token < 0) {
+            return countData(searchCriteria, builder, domainClass, idTrans);
+        }
+        String key = searchCriteria.getEntity() + "|" + filtroHash(searchCriteria);
+        long[] cached = countCache.get(key);
+        if (cached != null && cached[0] == token) {
+            return cached[1];
+        }
+        Long total = countData(searchCriteria, builder, domainClass, idTrans);
+        if (total != null) {
+            if (countCache.size() > 5000) {
+                countCache.clear(); // tope de seguridad ante muchos filtros ad-hoc distintos
+            }
+            countCache.put(key, new long[]{token, total});
+        }
+        return total;
+    }
+
+    /**
+     * Token de cambio de una tabla sin usar triggers: contador acumulado de DML de
+     * pg_stat_user_tables (n_tup_ins + n_tup_upd + n_tup_del). Cambia ante cualquier
+     * insert/update/delete sobre la tabla, incluso externo a la app. Devuelve -1 si no se
+     * puede determinar de forma fiable (no-Postgres, permisos, sin stats o nombre ambiguo).
+     */
+    protected long changeToken(Class domainClass) {
+        try {
+            Table t = (Table) domainClass.getAnnotation(Table.class);
+            String table = (t != null && t.name() != null && !t.name().isEmpty())
+                    ? t.name() : domainClass.getSimpleName();
+            String schema = (t != null && t.schema() != null && !t.schema().isEmpty())
+                    ? t.schema() : null;
+            String sql = "SELECT (n_tup_ins + n_tup_upd + n_tup_del) FROM pg_stat_user_tables WHERE relname = :t"
+                    + (schema != null ? " AND schemaname = :s" : "");
+            Query q = getEntityManager().createNativeQuery(sql);
+            q.setParameter("t", table);
+            if (schema != null) {
+                q.setParameter("s", schema);
+            }
+            List<?> rows = q.getResultList();
+            // size != 1 cubre: sin stats todavía (vacío) y nombre ambiguo en 2 esquemas
+            if (rows == null || rows.size() != 1 || rows.get(0) == null) {
+                return -1L;
+            }
+            return ((Number) rows.get(0)).longValue();
+        } catch (Exception e) {
+            return -1L;
+        }
+    }
+
+    /**
+     * Hash estable del conjunto de filtros (lo único que afecta al COUNT, junto con distinct).
+     * WhereCondition tiene toString/equals por contenido, así que el toString del mapa es estable.
+     */
+    private String filtroHash(BusquedaModel searchCriteria) {
+        Object filters = searchCriteria.getFilters();
+        String base = (Boolean.TRUE.equals(searchCriteria.getDistinct()) ? "D:" : "N:")
+                + (filters == null ? "" : filters.toString());
+        return Integer.toHexString(base.hashCode());
     }
 
     /**

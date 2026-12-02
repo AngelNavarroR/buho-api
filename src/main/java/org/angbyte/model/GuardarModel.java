@@ -69,7 +69,7 @@ public class GuardarModel {
     public String toString() {
         return "GuardarModel{" +
                 "entity='" + entity + '\'' +
-                ", data='" + data + '\'' +
+                ", data='" + (data != null ? data.substring(0, Math.min(data.length(), 500)) : "") + '\'' +
                 ", validaciones=" + validaciones +
                 '}';
     }

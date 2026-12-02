@@ -3,6 +3,8 @@ package org.angbyte.utils;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.google.gson.*;
 import com.google.gson.reflect.TypeToken;
+import jakarta.servlet.http.HttpServletRequest;
+import org.angbyte.config.BuhoProperties;
 
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Type;
@@ -11,6 +13,28 @@ import java.util.logging.Level;
 
 public class Utilities {
     private static final java.util.logging.Logger LOG = java.util.logging.Logger.getLogger(Utilities.class.getName());
+    private static BuhoProperties buhoProperties;
+
+    public static void logs(Object origen, Object data, HttpServletRequest request, Object result) {
+        if (Variables.debug) {
+            java.util.logging.Logger LOG = java.util.logging.Logger.getLogger(origen.getClass().getName());
+            LOG.log(Level.INFO, request.getRequestURI() + ": " + data + " result = " + ((result == null) ? "null" : "Con datos"));
+        }
+    }
+
+    public static void logs(Object origen, String mensaje, Object result) {
+        if (Variables.debug) {
+            java.util.logging.Logger LOG = java.util.logging.Logger.getLogger(origen.getClass().getName());
+            LOG.log(Level.INFO, mensaje + " result = " + ((result == null) ? "null" : (result instanceof Long ? result : "Con datos")));
+        }
+    }
+
+    public static void logs(Object origen, String mensaje) {
+        if (Variables.debug) {
+            java.util.logging.Logger LOG = java.util.logging.Logger.getLogger(origen.getClass().getName());
+            LOG.log(Level.INFO, mensaje);
+        }
+    }
 
     public static Object toObjectFromJson(Object json, Class clazz) {
         if (json == null) {
@@ -19,26 +43,23 @@ public class Utilities {
         try {
             GsonBuilder builder = new GsonBuilder();
             Class finalParentClazz = clazz;
-            builder.enableComplexMapKeySerialization().setDateFormat("yyyy-MM-dd HH:mm:ss")
-                    .excludeFieldsWithModifiers(Modifier.STATIC)
-                    .setObjectToNumberStrategy(ToNumberPolicy.LAZILY_PARSED_NUMBER)
-                    .setExclusionStrategies(new ExclusionStrategy() {
-                        private Class clazz;
+            builder.enableComplexMapKeySerialization().setDateFormat("yyyy-MM-dd HH:mm:ss").excludeFieldsWithModifiers(Modifier.STATIC).setObjectToNumberStrategy(ToNumberPolicy.LAZILY_PARSED_NUMBER).setExclusionStrategies(new ExclusionStrategy() {
+                private Class clazz;
 
-                        @Override
-                        public boolean shouldSkipField(FieldAttributes field) {
-                            if (field.getAnnotation(JsonIgnore.class) != null) {
-                                return true;
-                            }
-                            return field.getDeclaredType().equals(finalParentClazz);
-                        }
+                @Override
+                public boolean shouldSkipField(FieldAttributes field) {
+                    if (field.getAnnotation(JsonIgnore.class) != null) {
+                        return true;
+                    }
+                    return field.getDeclaredType().equals(finalParentClazz);
+                }
 
-                        @Override
-                        public boolean shouldSkipClass(Class<?> clazz) {
-                            this.clazz = clazz;
-                            return false;
-                        }
-                    }).setPrettyPrinting();
+                @Override
+                public boolean shouldSkipClass(Class<?> clazz) {
+                    this.clazz = clazz;
+                    return false;
+                }
+            }).setPrettyPrinting();
             Gson gson2 = builder.create();
             return gson2.fromJson(json.toString(), clazz);
         } catch (Exception e) {
@@ -66,23 +87,20 @@ public class Utilities {
             }
             System.out.println("-> " + finalParentClazz);
             Class finalParentClazz1 = finalParentClazz;
-            builder.enableComplexMapKeySerialization().setDateFormat("yyyy-MM-dd HH:mm:ss")
-                    .excludeFieldsWithModifiers(Modifier.STATIC)
-                    .setObjectToNumberStrategy(ToNumberPolicy.LAZILY_PARSED_NUMBER)
-                    .registerTypeAdapterFactory(HibernateProxyTypeAdapter.FACTORY).setExclusionStrategies(new ExclusionStrategy() {
-                        private Class clazz;
+            builder.enableComplexMapKeySerialization().setDateFormat("yyyy-MM-dd HH:mm:ss").excludeFieldsWithModifiers(Modifier.STATIC).setObjectToNumberStrategy(ToNumberPolicy.LAZILY_PARSED_NUMBER).registerTypeAdapterFactory(HibernateProxyTypeAdapter.FACTORY).setExclusionStrategies(new ExclusionStrategy() {
+                private Class clazz;
 
-                        @Override
-                        public boolean shouldSkipField(FieldAttributes field) {
-                            return field.getDeclaredClass().equals(finalParentClazz1);
-                        }
+                @Override
+                public boolean shouldSkipField(FieldAttributes field) {
+                    return field.getDeclaredClass().equals(finalParentClazz1);
+                }
 
-                        @Override
-                        public boolean shouldSkipClass(Class<?> clazz) {
-                            this.clazz = clazz;
-                            return false;
-                        }
-                    });
+                @Override
+                public boolean shouldSkipClass(Class<?> clazz) {
+                    this.clazz = clazz;
+                    return false;
+                }
+            });
             Gson gson2 = builder.create();
             String js = gson2.toJson(json);
             return gson2.fromJson(js, typeOfHashMap);
@@ -213,6 +231,18 @@ public class Utilities {
 
     @SuppressWarnings("rawtypes")
     public static boolean isNotEmpty(Collection l) {
+        return !isEmpty(l);
+    }
+
+    @SuppressWarnings("rawtypes")
+    public static boolean isEmpty(Object[] l) {
+        if (l == null) {
+            return true;
+        } else return l.length == 0;
+    }
+
+    @SuppressWarnings("rawtypes")
+    public static boolean isNotEmpty(Object[] l) {
         return !isEmpty(l);
     }
 }

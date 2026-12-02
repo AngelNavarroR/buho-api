@@ -12,18 +12,19 @@ import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
+import org.springframework.boot.autoconfigure.orm.jpa.HibernatePropertiesCustomizer;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.ComponentScan;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.Map;
+
 @AutoConfiguration
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
-@ConditionalOnClass({ RestController.class, HttpServletRequest.class })
+@ConditionalOnClass({RestController.class, HttpServletRequest.class})
 @EnableConfigurationProperties(BuhoProperties.class)
 @EnableJpaRepositories(basePackages = "org.angbyte.repositories")
-
 public class BuhoAutoConfiguration {
 
     private static final Logger log = LogManager.getLogger(BuhoAutoConfiguration.class);
@@ -56,8 +57,20 @@ public class BuhoAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    public BuhoCache buhoCache() {
-        return new BuhoCache();
+    public BuhoCache buhoCache(BuhoProperties properties) {
+        return new BuhoCache(properties);
+    }
+
+    @Bean
+    public HibernatePropertiesCustomizer hibernatePerfProperties() {
+        return (Map<String, Object> props) -> {
+            props.putIfAbsent("hibernate.jdbc.batch_size", "50");
+            props.putIfAbsent("hibernate.order_inserts", "true");
+            props.putIfAbsent("hibernate.order_updates", "true");
+            props.putIfAbsent("hibernate.generate_statistics", "false");
+            props.putIfAbsent("hibernate.default_batch_fetch_size", "50");
+            props.putIfAbsent("hibernate.query.in_clause_parameter_padding", "true");
+        };
     }
 
 
