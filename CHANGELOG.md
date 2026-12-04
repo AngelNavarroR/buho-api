@@ -3,6 +3,12 @@
 Cambios de cada versión publicada en Maven Central (`io.github.angelnavarror:buho-api`), de la más nueva a la más
 vieja. Las versiones anteriores a 1.0.16 se reconstruyeron comparando las fuentes publicadas de cada versión.
 
+## 1.0.23 (2026-12-04)
+
+- `LIKE` / `CONTAINS` mandan el carácter de escape a la consulta (`like(path, patron, escape)`). Antes Hibernate 6
+  agregaba `ESCAPE ''` en PostgreSQL y un valor con `_` o `%` (p. ej. `valoracion_materiales`) no encontraba nada.
+- `DateTimeSettings.getLikeEscape()`.
+
 ## 1.0.22 (2026-12-04)
 
 > **Nota de seguridad.** La versión 1.0.21 y las anteriores tienen dos fallos que se pueden explotar desde el JSON de

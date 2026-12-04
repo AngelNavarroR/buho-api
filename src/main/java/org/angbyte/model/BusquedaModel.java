@@ -806,6 +806,11 @@ public class BusquedaModel implements Serializable {
                 this.endOfDayOnBetweenUpperBound = endOfDayOnBetweenUpperBound;
             }
 
+            /** Carácter con el que se escapan % y _ en los patrones LIKE; se pasa también al LIKE de la consulta. */
+            public char getLikeEscape() {
+                return likeEscape;
+            }
+
             public static Builder builder() {
                 return new Builder();
             }

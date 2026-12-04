@@ -959,15 +959,17 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                 case "LIKE":
                 case "CONTAINS": {
                     List<String> patrones = condicion.getValuesLikes();
+                    // escape explícito: sin él Hibernate manda ESCAPE '' a PostgreSQL y el % o _ escapado no casa
+                    char escape = BusquedaModel.WhereCondition.getDateTimeSettings().getLikeEscape();
                     if (patrones.isEmpty()) {
                         throw filtroInvalido(clazzNameJoin, nameField, condicion, "el comparador necesita valores", null);
                     }
                     if (patrones.size() == 1) {
-                        return builder.like(path, patrones.get(0));
+                        return builder.like(path, patrones.get(0), escape);
                     }
                     List<Predicate> likes = new ArrayList<>(patrones.size());
                     for (String p : patrones) {
-                        likes.add(builder.like(path, p));
+                        likes.add(builder.like(path, p, escape));
                     }
                     return builder.or(likes.toArray(new Predicate[0]));
                 }
