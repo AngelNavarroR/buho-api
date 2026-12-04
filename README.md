@@ -43,14 +43,14 @@ Maven:
 <dependency>
     <groupId>io.github.angelnavarror</groupId>
     <artifactId>buho-api</artifactId>
-    <version>1.0.22</version>
+    <version>1.0.23</version>
 </dependency>
 ```
 
 Gradle:
 
 ```groovy
-implementation 'io.github.angelnavarror:buho-api:1.0.22'
+implementation 'io.github.angelnavarror:buho-api:1.0.23'
 ```
 
 No hace falta `@ComponentScan`: la autoconfiguración registra los endpoints en `/filters` (cambie la ruta con
@@ -277,7 +277,7 @@ quiere apoyar su mantenimiento, puede dejar un aporte en [Ko-fi](https://ko-fi.c
 
 ## Versiones
 
-Última: **1.0.22** (2026-12-04). Cambios de cada versión en [CHANGELOG.md](CHANGELOG.md); cambios con impacto al
+Última: **1.0.23** (2026-12-04). Cambios de cada versión en [CHANGELOG.md](CHANGELOG.md); cambios con impacto al
 actualizar en [Migración](https://angelnavarror.github.io/buho-api/migracion.html).
 
 ## Licencia

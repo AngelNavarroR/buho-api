@@ -43,14 +43,14 @@ Maven:
 <dependency>
     <groupId>io.github.angelnavarror</groupId>
     <artifactId>buho-api</artifactId>
-    <version>1.0.22</version>
+    <version>1.0.23</version>
 </dependency>
 ```
 
 Gradle:
 
 ```groovy
-implementation 'io.github.angelnavarror:buho-api:1.0.22'
+implementation 'io.github.angelnavarror:buho-api:1.0.23'
 ```
 
 No `@ComponentScan` needed: auto-configuration registers the endpoints under `/filters` (change it with `buho.path`).

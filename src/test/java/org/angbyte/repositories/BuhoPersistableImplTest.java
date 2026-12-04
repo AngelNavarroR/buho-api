@@ -206,6 +206,35 @@ class BuhoPersistableImplTest {
                 "upper=false: 'García' (caso exacto) debe matchear 'María García'");
     }
 
+    @Test
+    @DisplayName("REGRESIÓN: CONTAINS con _ o % los toma como literal, no como comodín (ESCAPE en la consulta)")
+    void testContainsEscapaComodines() throws Exception {
+        em.getTransaction().begin();
+        em.persist(new Propietario("Ana_Luz", null));
+        em.persist(new Propietario("AnaXLuz", null));
+        em.persist(new Propietario("Lote 100% pagado", null));
+        em.persist(new Propietario("Lote 100 pagado", null));
+        em.getTransaction().commit();
+        em.clear();
+        BuhoPersistableImpl<Object> repo = newRepo();
+
+        assertEquals(List.of("Ana_Luz"), nombresContains(repo, "ana_luz"), "'_' es literal");
+        assertEquals(List.of("Lote 100% pagado"), nombresContains(repo, "100%"), "'%' es literal");
+        assertEquals(List.of("AnaXLuz", "Ana_Luz"), nombresContains(repo, "luz"), "sin especiales: ambas");
+    }
+
+    private List<String> nombresContains(BuhoPersistableImpl<Object> repo, String valor) throws Exception {
+        BusquedaModel model = BusquedaModel.builder("Propietario")
+                .where("nombre", new BusquedaModel.WhereCondition("CONTAINS", Arrays.asList(valor)))
+                .first(0).pageSize(50).build();
+        List<String> nombres = new ArrayList<>();
+        for (Object o : repo.findAllDinamic(model)) {
+            nombres.add(((Propietario) o).getNombre());
+        }
+        Collections.sort(nombres);
+        return nombres;
+    }
+
     // ═══════════════════════════════════════════════════
     // CONTEO 1.0.12: cache de COUNT por (entidad, filtros) + token pg_stat (sin trigger)
     // ═══════════════════════════════════════════════════
