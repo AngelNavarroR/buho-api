@@ -31,6 +31,9 @@ El total de una búsqueda paginada (`rootSize`) se calcula con el menor trabajo 
    (`n_tup_ins + n_tup_upd + n_tup_del`). Cualquier `INSERT`, `UPDATE` o `DELETE`, incluso hecho fuera de la
    aplicación, provoca un recuento. No usa triggers.
 4. Guarda hasta 5000 entradas. En otros motores, o sin permiso de lectura sobre `pg_stat_user_tables`, cuenta siempre.
+5. Desde 1.0.22 la clave es un SHA-256 de la entidad y los filtros, incluidos `upper`, `trim` y el comparador. Una
+   búsqueda con rutas con punto (`categoria.nombre`, o dentro de un `OR`) no se guarda: el contador de la tabla raíz
+   no ve los cambios de las otras tablas.
 
 ## Aviso de índice faltante
 
@@ -48,6 +51,9 @@ CREATE INDEX CONCURRENTLY <nombre>
   (comprobar antes con EXPLAIN: un indice se paga en cada insert de la tabla, ...)
 ```
 
+Desde 1.0.22 el log no lleva los valores del filtro, que pueden ser datos: el índice parcial sale con `?` en el
+`WHERE` (`WHERE estado = ?;`). El SQL con los valores sigue disponible en `AvisoIndice.sugerencias()`.
+
 - Solo mira filtros por igualdad (`EQ`, `IN`) y órdenes sobre columnas propias de la entidad; las rutas con punto
   apuntan a otra tabla y no entran.
 - Si todas las columnas de igualdad tienen un único valor (y van sin `upper`/`trim`), propone un índice **parcial**
@@ -56,6 +62,7 @@ CREATE INDEX CONCURRENTLY <nombre>
 - Si el filtro viaja con `upper` o `trim` en `true`, avisa de que **ningún** índice sirve sobre esa columna: lo que
   sobra es el `upper`/`trim`, no falta un índice.
 - Cada combinación tabla + columnas se revisa una sola vez. No crea nada: la decisión es de una persona.
+- Guarda como máximo 10 000 sugerencias (desde 1.0.22).
 
 Las sugerencias también se pueden consultar desde código, por ejemplo en un endpoint de mantenimiento:
 

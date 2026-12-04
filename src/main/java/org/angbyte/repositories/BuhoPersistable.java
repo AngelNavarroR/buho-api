@@ -40,6 +40,14 @@ public interface BuhoPersistable {
 
     Respuesta save(GuardarModel model);
 
+    /**
+     * Guardado de /save/entiti/map: con id existente cambia solo las claves de dataMap. Por
+     * omisión equivale a {@link #save(GuardarModel)}.
+     */
+    default Respuesta saveParcial(GuardarModel model) {
+        return save(model);
+    }
+
     Object saveUpdate(Object entity);
 
     Collection saveAll(Collection list);

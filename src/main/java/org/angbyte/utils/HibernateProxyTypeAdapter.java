@@ -35,21 +35,9 @@ public class HibernateProxyTypeAdapter extends TypeAdapter<HibernateProxy> {
         throw new UnsupportedOperationException("Not supported");
     }
 
-    @SuppressWarnings({"rawtypes", "unchecked"})
+    /** Proxy sin cargar: solo su id (no se inicializa); cargado: la entidad real. */
     @Override
     public void write(JsonWriter out, HibernateProxy value) throws IOException {
-        if (value == null) {
-            out.nullValue();
-            return;
-        }
-        try {
-            Class<?> baseType = Hibernate.getClass(value);
-            TypeAdapter delegate = context.getAdapter(TypeToken.get(baseType));
-
-            Object unproxiedValue = value.getHibernateLazyInitializer().getImplementation();
-            delegate.write(out, unproxiedValue);
-        } catch (Exception e) {
-            LOG.log(Level.WARNING, "Error el inicializar proxy " + e);
-        }
+        EntidadSeguraAdapterFactory.escribirProxy(context, out, value);
     }
 }

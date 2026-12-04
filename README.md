@@ -30,7 +30,7 @@ repositorio ni un controlador por pantalla: se manda el nombre de la entidad y l
 | Componente | Versión |
 |------------|---------|
 | Java | 17 o superior (se compila con `release 17`) |
-| Spring Boot | 3.x (se compila contra 3.2.3) |
+| Spring Boot | 3.2 o superior (se compila contra 3.2.5 y se prueba también con 3.5). La librería no fija versiones de Spring: usa las de la aplicación. |
 | JPA / Hibernate | Jakarta Persistence 3, Hibernate 6 |
 | Servidor web | Spring MVC servlet (`spring-boot-starter-web`, lo aporta la aplicación) |
 | Base de datos | Cualquiera soportada por Hibernate. La caché del total y el aviso de índices usan PostgreSQL. |
@@ -43,14 +43,14 @@ Maven:
 <dependency>
     <groupId>io.github.angelnavarror</groupId>
     <artifactId>buho-api</artifactId>
-    <version>1.0.21</version>
+    <version>1.0.22</version>
 </dependency>
 ```
 
 Gradle:
 
 ```groovy
-implementation 'io.github.angelnavarror:buho-api:1.0.21'
+implementation 'io.github.angelnavarror:buho-api:1.0.22'
 ```
 
 No hace falta `@ComponentScan`: la autoconfiguración registra los endpoints en `/filters` (cambie la ruta con
@@ -107,6 +107,41 @@ Map<String, ProductoDto> varios = productos.porClaves(List.of("LAP-001", "MON-00
 
 > **Seguridad.** Los endpoints leen, guardan y eliminan **cualquier** entidad JPA de la aplicación. No los publique
 > sin protección: filtro JWT (con un `VerificadorAcceso` para permisos), Spring Security o solo red interna.
+> La 1.0.21 y anteriores permiten inyección SQL por `functions`: actualice a la 1.0.22.
+
+Desde 1.0.22 también puede acotar lo que se expone, sin código:
+
+| Propiedad | Por omisión | Efecto |
+|-----------|-------------|--------|
+| `buho.entidades-permitidas` | vacía (todas) | Solo estas entidades se leen o escriben, también por JOIN; el resto responde 409 (lectura) o 403 (escritura). |
+| `buho.escritura.habilitada` | `true` | `false` cierra `/save` y `/eliminar` (403). |
+| `buho.page-size-maximo` | `0` (sin tope) | `pageSize` obligatorio y como máximo ese valor. |
+| `buho.funciones-permitidas` | `count`, `sum`, `avg`, `min`, `max`, ... | Funciones SQL aceptadas en `functions`. |
+| `buho.seguridad.jwt.emisor` / `audiencia` | vacíos | Exigen `iss` y `aud` en el token. |
+
+Detalle en [Configuración](https://angelnavarror.github.io/buho-api/configuracion.html) y
+[Seguridad con JWT](https://angelnavarror.github.io/buho-api/seguridad-jwt.html).
+
+### d) Responder con DTO (desde 1.0.22)
+
+Con `"resolverDto": true`, la lista de entidades pasa por el método `toDto(List)` de un bean cuya clase se llame como
+la entidad seguido de `Mapper` (`ProductoMapper`, o `ProductoMapperImpl` si lo genera MapStruct). Vale un mapper de
+MapStruct o uno escrito a mano con `@Component`. Solo se aplica cuando la respuesta son entidades (sin `columns` ni
+`functions`); si no hay mapper, devuelve las entidades y avisa en el log. buho-api no trae MapStruct: si lo usa,
+declárelo en su aplicación.
+
+```java
+public record ProductoDto(Long id, String nombre, BigDecimal precio) {}
+
+@Mapper(componentModel = "spring")
+public interface ProductoMapper {
+    List<ProductoDto> toDto(List<Producto> productos);
+}
+```
+
+```json
+{ "entity": "Producto", "resolverDto": true, "first": 0, "pageSize": 20 }
+```
 
 ---
 
@@ -120,11 +155,11 @@ Todos son `POST` con cuerpo JSON. Ruta base `buho.path` (por omisión `/filters`
 |----------|--------|----------|
 | `/filters/findBy` | `BusquedaModel` | Lista (`[]` sin resultados); 409 + cabecera `error` si falla |
 | `/filters/findBy/page` | `BusquedaModel` | Página + cabecera `rootSize` con el total; 409 + `error` si falla |
-| `/filters/findBy/count` | `BusquedaModel` | `Long` |
-| `/filters/findBy/exists` | `BusquedaModel` | `true` / `false` |
-| `/filters/findBy/max` | `BusquedaModel` | Siempre `0` (no implementado) |
+| `/filters/findBy/count` | `BusquedaModel` | `Long`; 409 + `error` si falla |
+| `/filters/findBy/exists` | `BusquedaModel` | `true` / `false`; 409 + `error` si falla |
+| `/filters/findBy/max` | `BusquedaModel` | Máximo de la primera columna de `columns` (entera); `0` sin filas |
 | `/filters/save/entiti` | `GuardarModel` (`data` como texto JSON) | `Respuesta` |
-| `/filters/save/entiti/map` | `GuardarModel` (`dataMap` como objeto) | `Respuesta` |
+| `/filters/save/entiti/map` | `GuardarModel` (`dataMap` como objeto; con id cambia solo las claves enviadas) | `Respuesta` |
 | `/filters/eliminar/entiti` | `GuardarModel` | `Respuesta` con `estado` |
 
 ### BusquedaModel
@@ -159,6 +194,9 @@ Todos son `POST` con cuerpo JSON. Ruta base `buho.path` (por omisión `/filters`
   1.0.20**; en 1.0.19 y anteriores se evalúan como igualdad.
 - Con `upper`/`trim` en `true` (por omisión) la columna va en `UPPER(TRIM(col))` y no usa índices; en códigos y
   estados mande `"upper": false, "trim": false`.
+- Un comparador desconocido, una condición sin `values` o un valor de otro tipo responden 409 con el motivo en la
+  cabecera `error` (tabla de causas en
+  [Errores 409 y 403](https://angelnavarror.github.io/buho-api/busqueda-filtros-paginacion.html#errores-409-y-403)).
 
 Tabla completa, alias, tipos, fechas, JOINs y 15 ejemplos:
 [Búsqueda, filtros y paginación](https://angelnavarror.github.io/buho-api/busqueda-filtros-paginacion.html).
@@ -172,11 +210,19 @@ Tabla completa, alias, tipos, fechas, JOINs y 15 ejemplos:
 | `buho.cache-ttl` (o `buho.cache-ttl-millis`) | `20h` | Vigencia de la caché de metadatos de entidades. |
 | `buho.cache-cleanup-interval` (o `buho.cache-cleanup-interval-millis`) | `10m` | Cada cuánto se limpia esa caché. |
 | `buho.aviso-indice-millis` | `1500` | Búsqueda paginada más lenta que esto: revisa si falta un índice (PostgreSQL); `0` lo apaga. |
+| `buho.funciones-permitidas` | `count, sum, avg, min, max, upper, lower, trim, length, coalesce, concat, abs, round, date_trunc, extract` | Funciones SQL aceptadas en `functions`. |
+| `buho.page-size-maximo` | `0` | Tope de `pageSize`; `0` = sin tope. |
+| `buho.entidades-permitidas` | vacía | Entidades que se pueden leer o escribir; vacía = todas. |
+| `buho.escritura.habilitada` | `true` | `false`: `/save` y `/eliminar` responden 403. |
+| `buho.hibernate.ajustes` | `true` | `false`: no añade los valores de Hibernate por omisión. |
 | `buho.seguridad.exigir-token` | `false` | Activa el filtro JWT. |
 | `buho.seguridad.jwt.secret` | vacío | Clave HMAC (secreto; obligatoria con el filtro activo). |
 | `buho.seguridad.jwt.codificacion-clave` | `BASE64` | `BASE64` o `TEXTO`. |
 | `buho.seguridad.jwt.algoritmos` | `HS512` | `HS256`, `HS384`, `HS512`. |
 | `buho.seguridad.jwt.claim-usuario` | `sub` | Claim con el usuario. |
+| `buho.seguridad.jwt.emisor` | vacío | Si tiene valor, exige ese `iss`. |
+| `buho.seguridad.jwt.audiencia` | vacío | Si tiene valor, el `aud` debe incluirlo. |
+| `buho.seguridad.url-patterns` | `/*` | Patrones donde se registra el filtro. |
 | `buho.seguridad.rutas-publicas` | `/actuator/**` | Patrones Ant sin token. |
 | `buho.seguridad.encabezado-token` | `Authorization` | Cabecera del token. |
 | `buho.seguridad.prefijo-token` | `Bearer ` | Prefijo del valor; vacío = sin prefijo. |
@@ -226,31 +272,12 @@ abra un issue público.
 
 ## Patrocinio
 
-buho-api es software libre. Si le ahorra trabajo a usted o a su empresa, puede ayudar a mantenerlo. **Pronto habrá
-GitHub Sponsors y Open Collective**; mientras tanto, estos son los niveles previstos:
-
-| Nivel | Qué recibe |
-|-------|------------|
-| **Persona** | Su nombre en la lista de patrocinadores de este README. |
-| **Empresa** | El logo de la empresa en este README y en la documentación. |
-| **Soporte** | Soporte de integración o consultoría de pago (configuración, rendimiento, migración de endpoints propios). |
-
-<!--
-Enlaces para activar cuando existan las cuentas (y descomentar también .github/FUNDING.yml):
-- GitHub Sponsors: https://github.com/sponsors/<usuario>
-- Open Collective: https://opencollective.com/<proyecto>
-- Contacto para Soporte: <correo-o-formulario-de-contacto>
-
-Patrocinadores — Personas:
-- <Nombre Apellido>
-
-Patrocinadores — Empresas:
-<a href="https://ejemplo.com"><img src="docs/assets/patrocinadores/empresa.png" alt="Empresa" height="48"></a>
--->
+buho-api es software libre: úsela y colabore con issues y pull requests sin pedir permiso. Si le ahorra trabajo y
+quiere apoyar su mantenimiento, puede dejar un aporte en [Ko-fi](https://ko-fi.com/angelnavarror).
 
 ## Versiones
 
-Última: **1.0.21** (2026-12-02). Cambios de cada versión en [CHANGELOG.md](CHANGELOG.md); cambios con impacto al
+Última: **1.0.22** (2026-12-04). Cambios de cada versión en [CHANGELOG.md](CHANGELOG.md); cambios con impacto al
 actualizar en [Migración](https://angelnavarror.github.io/buho-api/migracion.html).
 
 ## Licencia

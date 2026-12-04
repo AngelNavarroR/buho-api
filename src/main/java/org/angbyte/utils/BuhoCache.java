@@ -22,6 +22,8 @@ public class BuhoCache {
     private final long cleanupIntervalMillis;
 
     private ScheduledExecutorService scheduler;
+    /** Mapper de resolverDto por entidad: {bean, toDto}, o vacío si no hay. Compartido por todos los repositorios. */
+    private final ConcurrentHashMap<String, Object[]> mappers = new ConcurrentHashMap<>();
 
     public BuhoCache(BuhoProperties properties) {
         this.cache = new ConcurrentHashMap<>();
@@ -103,6 +105,12 @@ public class BuhoCache {
 
     public void clear() {
         cache.clear();
+        mappers.clear();
+    }
+
+    /** Caché de mappers de resolverDto, por entidad. */
+    public ConcurrentHashMap<String, Object[]> getMappers() {
+        return mappers;
     }
 
     public int size() {

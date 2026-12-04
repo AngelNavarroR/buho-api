@@ -3,6 +3,146 @@
 Cambios de cada versión publicada en Maven Central (`io.github.angelnavarror:buho-api`), de la más nueva a la más
 vieja. Las versiones anteriores a 1.0.16 se reconstruyeron comparando las fuentes publicadas de cada versión.
 
+## 1.0.22 (2026-12-04)
+
+> **Nota de seguridad.** La versión 1.0.21 y las anteriores tienen dos fallos que se pueden explotar desde el JSON de
+> una búsqueda:
+>
+> - **Inyección por `functions`:** la clave de cada entrada (el nombre de la función) llegaba cruda a la función SQL,
+>   así que una petición podía meter SQL propio en la consulta.
+> - **Carga de clases por `ignoreClassGson`:** el campo se leía del JSON y Jackson cargaba la clase indicada, fuera
+>   cual fuera.
+>
+> Desde 1.0.22 las funciones se validan contra `buho.funciones-permitidas` y sus argumentos deben ser rutas de la
+> entidad; `ignoreClassGson` solo se puede fijar desde Java. **Se recomienda actualizar** toda aplicación que exponga
+> los endpoints, aunque estén detrás de un token.
+
+### Seguridad
+- `functions`: el nombre de la función debe ser un identificador simple y estar en `buho.funciones-permitidas` (sin
+  distinguir mayúsculas); cada argumento debe ser una ruta existente (`date_trunc` y `extract` admiten además la
+  unidad como primer argumento). Si clave y valor son iguales, sigue siendo una columna. Lo demás responde 409 sin
+  llegar a la base.
+- `ignoreClassGson` ya no se lee ni se escribe en JSON. Desde JSON se usa `ignoreClassGsonw`, que recibe nombres de
+  entidad y los resuelve con el metamodelo JPA.
+- Topes: rutas de hasta 6 segmentos (`a.b.c.d.e.f`) y condiciones `OR`/`AND` anidadas hasta 32 niveles (también en
+  el JSON escrito como texto); pasarse responde 409. El `COUNT` de `findBy/page`, `count` y `exists` lleva el mismo
+  tiempo máximo de 10 s que la búsqueda.
+- La cabecera `error` y el log ya no llevan los valores de los filtros: solo entidad, campo y comparador, o el tipo de
+  error. Un error que no es de filtro responde «Error al procesar <ruta> (<Excepción>)» en lugar del mensaje interno.
+- Gson: un proxy de Hibernate sin cargar sale solo con su id, sin cargarlo, y un ciclo entre entidades se corta en el
+  id en lugar de desbordar la pila.
+- La caché del total de `findBy/page` usa una clave SHA-256 que incluye `upper`, `trim` y el comparador, y no guarda
+  búsquedas con rutas con punto (el contador de la tabla raíz no ve los cambios de las otras tablas).
+- `AvisoIndice`: la clave y el log no llevan valores del cliente (el índice parcial sale con `?`; el SQL completo
+  sigue en `AvisoIndice.sugerencias()`), y sus mapas no pasan de 10 000 entradas.
+- Los mapas internos por petición (`joinMappings`, `entityTypes`) se limpian también cuando la búsqueda falla.
+
+### Añadido
+Propiedades nuevas, todas opcionales. Con los valores por omisión la librería se comporta como antes, salvo lo que
+se lista en «Cambios que pueden romper clientes». Detalle en
+[Configuración](https://angelnavarror.github.io/buho-api/configuracion.html).
+
+| Propiedad | Por omisión | Qué hace |
+|-----------|-------------|----------|
+| `buho.funciones-permitidas` | `count, sum, avg, min, max, upper, lower, trim, length, coalesce, concat, abs, round, date_trunc, extract` | Funciones SQL aceptadas en `functions`. |
+| `buho.page-size-maximo` | `0` (sin tope) | Con un valor mayor que 0, `findBy` y `findBy/page` exigen `pageSize` y no aceptan uno mayor. |
+| `buho.entidades-permitidas` | vacía (todas) | Entidades que se pueden leer o escribir, también como destino de un JOIN. |
+| `buho.escritura.habilitada` | `true` | `false` hace que `/save/entiti`, `/save/entiti/map` y `/eliminar/entiti` respondan 403 sin tocar la base. |
+| `buho.hibernate.ajustes` | `true` | `false` apaga los valores de Hibernate que la librería añade cuando la aplicación no los fija. |
+| `buho.seguridad.url-patterns` | `/*` | Patrones del contenedor servlet donde se registra el filtro de token. |
+| `buho.seguridad.jwt.emisor` | vacío (no se exige) | Si tiene valor, el token debe traer ese `iss`. |
+| `buho.seguridad.jwt.audiencia` | vacío (no se exige) | Si tiene valor, el `aud` del token (texto o lista) debe incluirlo. |
+
+- `OperacionNoPermitidaException` (`org.angbyte.repositories`): escritura deshabilitada o sobre una entidad no
+  permitida; la capa REST la responde con 403.
+
+### Cambios que pueden romper clientes (200 → 409 / 403)
+Peticiones que antes respondían 200 (a veces con datos equivocados) y ahora responden 409 con el motivo en la cabecera
+`error`, o 403. Con ejemplos en
+[Migración](https://angelnavarror.github.io/buho-api/migracion.html#de-1021-a-1022).
+
+| Petición | Antes | Ahora | Cómo corregirla |
+|----------|-------|-------|-----------------|
+| Comparador desconocido (`"XX"`, `"EQQ"`) | igualdad | 409 | Use un comparador de la tabla de la documentación. |
+| Filtro con valor `null`, condición sin `values` (salvo `IS_NULL`, `IS_NOT_NULL`, `IS_EMPTY`, `IS_NOT_EMPTY`) o con claves que no son de condición (`"comparator"`, `"valores"`) | 200 | 409 | Mande `comparador` y `values` con al menos un valor; para nulos, `IS_NULL`. |
+| Ruta inexistente en `columns`, `orders`, `groupsBy`, `functions` o dentro de un `OR` | 200 | 409 | Corrija el nombre del atributo. |
+| Dirección de orden distinta de `ASC`/`DESC` | 200 | 409 | Mande `ASC` o `DESC` (se aceptan minúsculas y espacios). |
+| Valor que no corresponde al tipo: `"si"` en un booleano, fecha imposible (`2024-02-30`), número corto en una fecha (`"123"`) | `false`, fecha ajustada o 1970 | 409 | Mande `true`/`false`, una fecha válida o epoch en milisegundos (10 dígitos o más). |
+| `functions` con una función fuera de `buho.funciones-permitidas` o con un argumento que no es ruta | se ejecutaba | 409 | Use una función permitida o añádala a la propiedad. |
+| `seek` sin `cursorDirection`, con una dirección inválida o con `cursorIdValue` sin `cursorValue` | 200 | 409 | Mande `cursorField` y `cursorDirection`, y desde la segunda página `cursorValue` y `cursorIdValue`. |
+| `findBy/count` o `findBy/exists` con un error que no es de filtro | `0` / `false` | 409 | Revise la cabecera `error` y el log. |
+| `findBy/max` sin `columns` o con una columna no entera | siempre `0` | 409 | Ponga en `columns` una columna entera (el máximo ya se calcula). |
+| `findBy` o `findBy/page` sin `pageSize`, o con uno mayor que `buho.page-size-maximo` (solo si la propiedad es mayor que 0) | todas las filas | 409 | Mande `pageSize` dentro del tope. |
+| Lectura de una entidad, o JOIN a una entidad, fuera de `buho.entidades-permitidas` | 200 | 409 | Añádala a la propiedad o quite la ruta. |
+| Escritura con `buho.escritura.habilitada=false`, o sobre una entidad fuera de `buho.entidades-permitidas` | 200 | 403 | Escriba desde un servicio propio o habilite la escritura. |
+| `/save/entiti` con entidad inexistente, datos ilegibles o lista vacía | 200 con `estado: false` | 409 | Corrija `entity` o `data`. |
+| `validaciones` sobre un campo inexistente, con una acción desconocida o con `>`/`<` sobre un campo no numérico | 200 | 409 | Use `ISNOTNULL`, `>` o `<` sobre campos que existan (admite rutas `a.b`). |
+| `/eliminar/entiti` con lista vacía, un elemento sin id o un id que no existe | 200 (`estado: true` aunque no borrara nada) | 409, y no se borra nada | Mande solo ids existentes. |
+| `/save/entiti/map` con una clave inexistente o `@JsonIgnore`, o con un id que no existe | 200 | 409 | Mande solo atributos editables de una fila existente. |
+
+### Corregido
+- `resolverDto: true` nunca aplicaba el mapper: se buscaba con `getBeansWithAnnotation(org.mapstruct.Mapper.class)`
+  y `@Mapper` no se conserva en ejecución, así que se devolvían las entidades sin avisar. Ahora se busca un bean cuya
+  clase tenga un nombre que empiece por `<Entidad>Mapper`, sin distinguir mayúsculas (por ejemplo `ProductoMapperImpl`), y un método público
+  `toDto(List)`, sin crear beans, y se guarda por entidad. Vale MapStruct o un mapper a mano registrado como bean.
+  Solo se aplica cuando la respuesta son entidades (sin `columns` ni `functions`). Quien mandaba `resolverDto`
+  recibirá DTO.
+- Sin mapper para la entidad, se devuelven las entidades y se avisa una vez por entidad en WARNING. La búsqueda
+  del mapper se guarda en `BuhoCache`, compartida por todos los repositorios, así que también vale para quien crea
+  un repositorio por operación.
+- El mapper se aplica una sola vez por búsqueda (`findAllDynamic` lo volvía a aplicar sobre la lista ya convertida).
+- `/save/entiti/map` ignoraba `dataMap` y guardaba `data` como `/save/entiti`. Ahora usa `dataMap`: sin id crea la
+  entidad; con id carga la existente y cambia solo las claves enviadas, sin poner en null lo demás. Una relación se
+  fija por su id.
+- `/save/entiti` conserva las autorreferencias (una entidad que apunta a otra de su misma clase).
+- `/save/entiti` y `/eliminar/entiti` revisan toda la lista antes de escribir y revierten la transacción si algo
+  falla: ya no queda una parte guardada o borrada.
+- `validaciones` admite rutas (`cliente.nombre`) y busca el campo también en las clases padre.
+- Los JOIN son `LEFT`: ordenar, seleccionar o filtrar con `IS_NULL` por una relación nula ya no quita filas.
+- `NE` con varios valores es `NOT IN`; `LIKE`, `CONTAINS`, `STARTS_WITH` y `ENDS_WITH` con varios valores son un `OR`;
+  `NOT_LIKE` y `NOT_CONTAINS` con varios valores exigen que no contenga ninguno.
+- Una lista como valor directo (`"estado": ["A", "B"]`) es un `IN` exacto, sin `upper` ni `trim`.
+- `functions` con una sola entrada devuelve esa columna (antes fallaba al instanciar la entidad).
+- Con `distinct` y `columns` o `functions` ya no se añade el id al `ORDER BY` (la base lo rechazaba).
+- `rootSize` es el total real también cuando `first` pasa del final o `pageSize` es 0.
+- Sin resultados, la respuesta es `[]` también con `columns` y `functions`.
+- `findBy/max` devuelve el máximo de la primera columna de `columns` (entera) con los filtros; `0` si no hay filas.
+- Fechas: los formatos son estrictos (no aceptan el 30 de febrero) y un número solo se lee como epoch con 10 dígitos o
+  más.
+- `ClienteBusquedaRemota.porClaves`: si una página de un lote llega llena, pide la siguiente (hasta 10). Si aun así
+  queda llena, avisa en el log y no guarda como ausentes las claves no halladas.
+
+### Empaque y autoconfiguración
+- La librería ya no fija versiones de Spring ni trae Logback, Guava, MapStruct, Tomcat ni SnakeYAML: los aporta la
+  aplicación (Spring Boot 3.2 o superior; probada también con 3.5). `spring-webmvc` y `jakarta.servlet-api` pasan a
+  `provided`; `hibernate-validator` es opcional.
+- Se retiran `application.yml`, `images/logo.png`, `META-INF/spring.factories`, `JacksonConfig`,
+  `JacksonDebugConfig`, `AutoConfigurationDiagnostic` y `AutoConfigurationLoggerInit`. La librería ya no registra
+  configuración de Jackson propia que pise la de la aplicación.
+- `BuhoProperties` deja de ser `@Validated`: una aplicación sin proveedor de Bean Validation ya arranca. Un
+  `buho.path` sin `/` inicial se corrige solo.
+- La autoconfiguración se activa solo con un `EntityManagerFactory` (sin JPA no rompe el arranque) y después de la de
+  Hibernate. `BuhoApi`, `BuhoService`, `BuhoPersistable` y `BuhoCache` se reemplazan declarando un bean propio.
+- Al arrancar se avisa en WARN si la aplicación declara `buho.escritura.habilitada=true` con
+  `buho.seguridad.exigir-token=false` (escritura expuesta sin token).
+
+### Filtro de token
+- Se registra en `buho.seguridad.url-patterns` (por omisión `/*`); un bean propio llamado `tokenUsuarioFilter` lo
+  reemplaza.
+- Valida `nbf` si viene en el token, y `iss` y `aud` si se configuran `buho.seguridad.jwt.emisor` y
+  `buho.seguridad.jwt.audiencia`. El motivo de cada rechazo va al log en FINE, sin el token.
+- Avisa en WARN si la clave es más corta de lo que pide el algoritmo (32, 48 o 64 bytes para HS256, HS384 y HS512) o
+  si la decodificación BASE64 descartó caracteres.
+- Una URI con `..` o `%2e` (sin distinguir mayúsculas, también después de `;`) responde 400 «Ruta no válida»;
+  `;jsessionid=...` pasa normal.
+- Las rutas públicas se comparan con `servletPath` + `pathInfo` (ya decodificados, sin barras dobles ni `.`), no con
+  la URI cruda.
+
+### Cambiado
+- El código ya no usa `org.mapstruct` y la dependencia sale del pom: la aplicación que use MapStruct la declara.
+- `TypeToken` de Gson en lugar del de Guava.
+- Gson serializa `java.time` (`LocalDate`, `LocalDateTime`, ...) con un adaptador propio.
+
 ## 1.0.21 (2026-12-02)
 
 ### Corregido

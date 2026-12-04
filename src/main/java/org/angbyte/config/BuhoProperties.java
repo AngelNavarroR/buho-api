@@ -1,22 +1,20 @@
 package org.angbyte.config;
 
 import jakarta.annotation.PostConstruct;
-import jakarta.validation.constraints.Pattern;
 import org.angbyte.utils.Variables;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.properties.ConfigurationProperties;
-import org.springframework.validation.annotation.Validated;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 
-@Validated
 @ConfigurationProperties(prefix = "buho")
 public class BuhoProperties {
 
     private static final Logger log = LoggerFactory.getLogger(BuhoProperties.class);
     private boolean debug;
-    @Pattern(regexp = "^/.*", message = "El path debe comenzar con '/'")
     private String path;
     private Long cacheTtlMillis;
     private Long cacheCleanupIntervalMillis;
@@ -28,6 +26,60 @@ public class BuhoProperties {
      * le falta un indice. 0 o negativo desactiva el aviso. Por defecto 1500 ms.
      */
     private long avisoIndiceMillis = 1500;
+
+    /** Funciones SQL que se aceptan en {@code functions} (clave distinta del valor). Sin distinguir mayúsculas. */
+    private List<String> funcionesPermitidas = new ArrayList<>(List.of("count", "sum", "avg", "min", "max",
+            "upper", "lower", "trim", "length", "coalesce", "concat", "abs", "round", "date_trunc", "extract"));
+
+    /** Tope de pageSize en las búsquedas; 0 = sin tope. Con tope, una búsqueda sin pageSize responde 409. */
+    private int pageSizeMaximo = 0;
+
+    /** Entidades que se pueden consultar o escribir (también en los joins). Vacía = todas. */
+    private List<String> entidadesPermitidas = new ArrayList<>();
+
+    /** Escritura por REST (/save/entiti, /save/entiti/map y /eliminar/entiti). */
+    private final Escritura escritura = new Escritura();
+
+    public static class Escritura {
+        /** false: los endpoints de escritura responden 403 sin tocar la base. */
+        private boolean habilitada = true;
+
+        public boolean isHabilitada() {
+            return habilitada;
+        }
+
+        public void setHabilitada(boolean habilitada) {
+            this.habilitada = habilitada;
+        }
+    }
+
+    public List<String> getFuncionesPermitidas() {
+        return funcionesPermitidas;
+    }
+
+    public void setFuncionesPermitidas(List<String> funcionesPermitidas) {
+        this.funcionesPermitidas = funcionesPermitidas == null ? new ArrayList<>() : funcionesPermitidas;
+    }
+
+    public int getPageSizeMaximo() {
+        return pageSizeMaximo;
+    }
+
+    public void setPageSizeMaximo(int pageSizeMaximo) {
+        this.pageSizeMaximo = pageSizeMaximo;
+    }
+
+    public List<String> getEntidadesPermitidas() {
+        return entidadesPermitidas;
+    }
+
+    public void setEntidadesPermitidas(List<String> entidadesPermitidas) {
+        this.entidadesPermitidas = entidadesPermitidas == null ? new ArrayList<>() : entidadesPermitidas;
+    }
+
+    public Escritura getEscritura() {
+        return escritura;
+    }
 
 
     @PostConstruct

@@ -13,18 +13,19 @@ repositorio ni un controlador por pantalla.
 
 ## 1. Añadir la dependencia
 
-Requisitos: Java 17+, Spring Boot 3 con Spring MVC (`spring-boot-starter-web`) y Spring Data JPA.
+Requisitos: Java 17+, Spring Boot 3.2 o superior con Spring MVC (`spring-boot-starter-web`) y Spring Data JPA
+(`spring-boot-starter-data-jpa`). La librería no fija versiones de Spring: usa las de la aplicación.
 
 ```xml
 <dependency>
     <groupId>io.github.angelnavarror</groupId>
     <artifactId>buho-api</artifactId>
-    <version>1.0.21</version>
+    <version>1.0.22</version>
 </dependency>
 ```
 
 ```groovy
-implementation 'io.github.angelnavarror:buho-api:1.0.21'
+implementation 'io.github.angelnavarror:buho-api:1.0.22'
 ```
 
 No hace falta `@ComponentScan` ni anotaciones: la autoconfiguración registra los endpoints en `/filters`.
@@ -62,6 +63,19 @@ buho:
 
 Detalle en [Seguridad con JWT](seguridad-jwt.md).
 
+El token autentica, pero no limita qué se puede pedir. Desde 1.0.22 puede acotarlo por configuración:
+
+```yaml
+buho:
+  entidades-permitidas: Producto,Categoria,Pedido   # el resto responde 409
+  page-size-maximo: 500                           # pageSize obligatorio y con tope
+  escritura:
+    habilitada: false                             # /save y /eliminar responden 403
+```
+
+Detalle en [Configuración](configuracion.md#límites-de-los-endpoints-desde-1022). La 1.0.21 y anteriores tienen un
+fallo de inyección por `functions`: actualice a la 1.0.22.
+
 ## 4. Consumir otro servicio con buho-api
 
 ```java
@@ -75,6 +89,12 @@ Map<String, ProductoDto> porCodigo = productos.porClaves(List.of("LAP-001", "MON
 
 Detalle en [Cliente de búsqueda remota](cliente-busqueda-remota.md).
 
+## Artículos
+
+- [Búsquedas filtradas y paginadas sobre entidades JPA sin usar un controlador por entidad](articulos/busquedas-jpa-sin-controladores.md):
+  qué resuelve, cómo se usa y cuándo no conviene.
+- In English: [Filtered, paginated queries over your JPA entities without one controller per entity](articles/jpa-searches-without-controllers.md).
+
 ## Enlaces
 
 - Código fuente: [github.com/AngelNavarroR/buho-api](https://github.com/AngelNavarroR/buho-api)
@@ -83,13 +103,7 @@ Detalle en [Cliente de búsqueda remota](cliente-busqueda-remota.md).
 - Cómo contribuir: [CONTRIBUTING](https://github.com/AngelNavarroR/buho-api/blob/main/CONTRIBUTING.md)
 - Licencia: [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0)
 
-## Patrocinadores
+## Apoyo
 
-buho-api es software libre y el patrocinio ayuda a mantenerlo. Pronto habrá GitHub Sponsors y Open Collective; las
-empresas patrocinadoras aparecerán aquí con su logo. Detalle en la sección
-[Patrocinio del README](https://github.com/AngelNavarroR/buho-api#patrocinio).
-
-<!--
-Logos de empresas patrocinadoras (activar al tener la primera):
-<a href="https://ejemplo.com"><img src="assets/patrocinadores/empresa.png" alt="Empresa" height="48"></a>
--->
+buho-api es software libre: úsela y colabore con issues y pull requests. Si quiere apoyar su mantenimiento, puede
+dejar un aporte en [Ko-fi](https://ko-fi.com/angelnavarror).

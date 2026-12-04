@@ -24,17 +24,30 @@ buho:
 Con eso:
 
 - Cada petición debe traer `Authorization: Bearer <JWT>`.
-- El token se acepta si la firma HMAC es correcta, el algoritmo está permitido (por omisión `HS512`) y `exp` no venció.
+- El token se acepta si la firma HMAC es correcta, el algoritmo está permitido (por omisión `HS512`), `exp` no venció
+  y, si trae `nbf`, ya está vigente (`nbf` desde 1.0.22).
+- Si se configuran `jwt.emisor` o `jwt.audiencia` (desde 1.0.22), el token debe traer ese `iss` y un `aud` que lo
+  incluya (texto o lista). Vacíos no se exigen.
 - El usuario sale del claim `sub`.
 - `OPTIONS` y las rutas que casen con `buho.seguridad.rutas-publicas` (por omisión `/actuator/**`) pasan sin token.
 - Sin token válido, responde **401** con `{"mensaje": "No autorizado: token ausente, inválido o vencido"}` y la
-  cabecera `WWW-Authenticate: Bearer`.
+  cabecera `WWW-Authenticate: Bearer`. El motivo concreto (firma, `exp`, `iss`, ...) va al log en nivel FINE, sin el
+  token.
+- Una URI con `..` o `%2e` (sin distinguir mayúsculas, también después de `;`) responde **400** «Ruta no válida»
+  (desde 1.0.22): podría leerse distinto en el filtro y en el destino. `;jsessionid=...` pasa normal.
 
-Solo se revisan firma, algoritmo y `exp`: `nbf`, `iss` y `aud` no se validan. Si los necesita, revíselos en un
-[`VerificadorAcceso`](#chequeo-propio-verificadoracceso). Solo admite HMAC; no valida tokens RSA ni EC.
+Las rutas públicas se comparan con la ruta dentro de la aplicación (`servletPath` + `pathInfo`, ya decodificada y sin
+barras dobles), no con la URI cruda. Solo admite HMAC; no valida tokens RSA ni EC.
 
-Si `exigir-token` es `true` y falta `jwt.secret`, la aplicación **no arranca** (`IllegalStateException`). El filtro
-solo se registra en aplicaciones web servlet y va con orden `Ordered.HIGHEST_PRECEDENCE + 10`.
+Si `exigir-token` es `true` y falta `jwt.secret`, la aplicación **no arranca** (`IllegalStateException`). Si la clave
+es más corta de lo que pide el algoritmo (32, 48 o 64 bytes para `HS256`, `HS384` y `HS512`) o la decodificación
+BASE64 descartó caracteres, arranca pero avisa en WARN. El filtro solo se registra en aplicaciones web servlet, en
+los patrones de `buho.seguridad.url-patterns` (por omisión `/*`), con orden `Ordered.HIGHEST_PRECEDENCE + 10`. Un bean
+propio llamado `tokenUsuarioFilter` lo reemplaza.
+
+El token autentica; no limita qué entidades se leen o escriben. Para eso están `buho.entidades-permitidas`,
+`buho.escritura.habilitada` y `buho.page-size-maximo` (ver [Configuración](configuracion.md#límites-de-los-endpoints-desde-1022)),
+y un [`VerificadorAcceso`](#chequeo-propio-verificadoracceso) para reglas por usuario.
 
 Prueba rápida:
 
@@ -54,6 +67,9 @@ curl -i -X POST http://localhost:8080/filters/findBy/count \
 | `buho.seguridad.jwt.codificacion-clave` | `BASE64` | `BASE64` (base64 permisivo: ignora caracteres fuera del alfabeto) o `TEXTO` (bytes UTF-8 del texto). |
 | `buho.seguridad.jwt.algoritmos` | `HS512` | Algoritmos aceptados: `HS256`, `HS384`, `HS512` (lista). |
 | `buho.seguridad.jwt.claim-usuario` | `sub` | Claim con el usuario. |
+| `buho.seguridad.jwt.emisor` | vacío | Si tiene valor, el token debe traer ese `iss`. Úselo cuando la misma clave firme tokens de varios emisores. Desde 1.0.22. |
+| `buho.seguridad.jwt.audiencia` | vacío | Si tiene valor, el `aud` del token (texto o lista) debe incluirlo. Úselo para que un token emitido para otro servicio no sirva aquí. Desde 1.0.22. |
+| `buho.seguridad.url-patterns` | `/*` | Patrones del contenedor servlet donde se registra el filtro (lista). Cámbielo para proteger solo una parte de la aplicación, por ejemplo `/filters/*`. Desde 1.0.22. |
 | `buho.seguridad.rutas-publicas` | `/actuator/**` | Patrones Ant, sin el context-path, que no exigen token (lista). |
 | `buho.seguridad.encabezado-token` | `Authorization` | Cabecera que trae el token. |
 | `buho.seguridad.prefijo-token` | `Bearer ` | Prefijo del valor, sin distinguir mayúsculas; vacío = el valor entero es el token. |

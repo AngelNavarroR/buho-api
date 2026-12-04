@@ -25,6 +25,8 @@ class ClienteBusquedaRemotaTest {
     private final List<String> rutas = new CopyOnWriteArrayList<>();
     private final List<String> autorizaciones = new CopyOnWriteArrayList<>();
     private volatile int estado = 200;
+    /** Filas por clave que devuelve el servicio (claves repetidas), paginadas por first/pageSize. */
+    private volatile int repeticiones = 1;
 
     @BeforeEach
     void iniciar() throws IOException {
@@ -41,14 +43,22 @@ class ClienteBusquedaRemotaTest {
             } else if (ruta.endsWith("/findBy/exists")) {
                 json = String.valueOf(cuerpo.contains("A-1"));
             } else {
-                StringBuilder sb = new StringBuilder("[");
+                List<String> filas = new java.util.ArrayList<>();
                 for (String cod : List.of("A-1", "B-2")) {
                     if (cuerpo.contains(cod)) {
-                        sb.append(sb.length() > 1 ? "," : "").append("{\"id\":1,\"codigo\":\"").append(cod)
-                                .append("\",\"nombre\":\"PRODUCTO ").append(cod).append("\"}");
+                        for (int k = 0; k < repeticiones; k++) {
+                            filas.add("{\"id\":" + (k + 1) + ",\"codigo\":\"" + cod + "\",\"nombre\":\"PRODUCTO " + cod + "\"}");
+                        }
                     }
                 }
-                json = sb.append("]").toString();
+                if (repeticiones > 1) {
+                    java.util.regex.Matcher fm = java.util.regex.Pattern.compile("\"first\":(\\d+)").matcher(cuerpo);
+                    java.util.regex.Matcher pm = java.util.regex.Pattern.compile("\"pageSize\":(\\d+)").matcher(cuerpo);
+                    int first = fm.find() ? Integer.parseInt(fm.group(1)) : 0;
+                    int size = pm.find() ? Integer.parseInt(pm.group(1)) : filas.size();
+                    filas = filas.subList(Math.min(first, filas.size()), Math.min(first + size, filas.size()));
+                }
+                json = "[" + String.join(",", filas) + "]";
             }
             byte[] r = json.getBytes(StandardCharsets.UTF_8);
             ex.getResponseHeaders().add("Content-Type", "application/json");
@@ -101,6 +111,25 @@ class ClienteBusquedaRemotaTest {
         assertTrue(c.porClaves(null).isEmpty());
         assertNull(c.porClave(" "));
         assertEquals(3, cuerpos.size(), "vacíos no consultan");
+    }
+
+    /**
+     * Página llena: se pide la siguiente; si tras el tope sigue llena (truncado), las claves no
+     * halladas no se guardan como ausentes. Oráculo: llamadas al servicio y caché de Z-9.
+     */
+    @org.junit.jupiter.params.ParameterizedTest(name = "repeticiones={0}")
+    @org.junit.jupiter.params.provider.CsvSource({"1,1,false", "4,2,false", "9,3,false", "100,10,true"})
+    @SuppressWarnings("rawtypes")
+    void paginaLlenaPideLaSiguiente(int rep, int llamadas, boolean truncado) {
+        repeticiones = rep;
+        ClienteBusquedaRemota<Map> c = builder(2).build();
+        Map<String, Map> r = c.porClaves(List.of("A-1", "Z-9"));
+        assertEquals("PRODUCTO A-1", r.get("A-1").get("nombre"));
+        assertFalse(r.containsKey("Z-9"));
+        assertEquals(llamadas, cuerpos.size(), "páginas pedidas");
+        assertNull(c.porClave("Z-9"));
+        assertEquals(truncado ? llamadas + 1 : llamadas, cuerpos.size(),
+                truncado ? "truncado: Z-9 no quedó como ausente" : "Z-9 ausente desde la caché");
     }
 
     @Test

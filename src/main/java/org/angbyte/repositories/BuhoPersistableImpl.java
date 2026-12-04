@@ -16,26 +16,33 @@ import org.angbyte.utils.AvisoIndice;
 import org.angbyte.utils.BuhoCache;
 import org.angbyte.utils.Messages;
 import org.angbyte.utils.Utilities;
-import org.antlr.v4.runtime.misc.NotNull;
 import org.hibernate.Hibernate;
 import org.hibernate.dialect.PostgreSQLDialect;
 import org.hibernate.engine.spi.SessionFactoryImplementor;
-import org.mapstruct.Mapper;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationContext;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.ClassUtils;
 import org.springframework.util.MultiValueMap;
+
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import org.angbyte.model.ValorNoConvertibleException;
 
 import java.lang.reflect.Array;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import java.util.regex.Pattern;
 
 @Repository
 public class BuhoPersistableImpl<T> implements BuhoPersistable {
@@ -43,6 +50,21 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
     private static final int DEFAULT_FETCH_SIZE = 500;
     private static final int DEFAULT_QUERY_TIMEOUT_MS = 10000;
     private static final int JDBC_BATCH_SIZE = 50;
+    /** Tope de segmentos de una ruta con punto (a.b.c...). */
+    private static final int MAX_SEGMENTOS_RUTA = 6;
+    /** Tope de anidamiento de condiciones (OR/AND/CASE) y de JSON de filtros. */
+    private static final int MAX_PROFUNDIDAD = Utilities.PROFUNDIDAD_MAXIMA;
+    private static final Pattern IDENTIFICADOR = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
+    /** Primer argumento literal que admiten date_trunc y extract. */
+    private static final Set<String> UNIDADES_FECHA = Set.of("year", "quarter", "month", "week", "day",
+            "hour", "minute", "second", "dow", "doy", "epoch");
+    /** Comparadores que no llevan valores. */
+    private static final Set<String> SIN_VALORES = Set.of("ISNULL", "IS_NULL", "ISNOTNULL", "IS_NOT_NULL",
+            "ISEMPTY", "IS_EMPTY", "ISNOTEMPTY", "IS_NOT_EMPTY");
+    private static final Set<Class<?>> ENTEROS = Set.of(Long.class, long.class, Integer.class, int.class,
+            Short.class, short.class, Byte.class, byte.class, BigInteger.class);
+    /** Nivel de anidamiento de getPredicateField en el hilo actual. */
+    private static final ThreadLocal<int[]> PROFUNDIDAD = ThreadLocal.withInitial(() -> new int[1]);
 
 
     private static final String ENTITY_PREFIX = "entitys_";
@@ -89,7 +111,6 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
         return entityManager;
     }
 
-    @NotNull
     protected Long getIdTrans() {
         // Unico por peticion: con Math.random() dos peticiones simultaneas podian compartir id y pisarse los joins.
         long id = SECUENCIA_TRANS.incrementAndGet();
@@ -146,7 +167,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
     }
 
     private boolean isMultiColumnQuery(BusquedaModel searchCriteria) {
-        return (searchCriteria.getFunctions() != null && searchCriteria.getFunctions().size() > 1)
+        return (searchCriteria.getFunctions() != null && !searchCriteria.getFunctions().isEmpty())
                || (searchCriteria.getColumns() != null && !searchCriteria.getColumns().isEmpty());
     }
 
@@ -172,19 +193,159 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
         return entityType;
     }
 
-    private Class<?> getDomainClass(EntityType<?> entityType, String entityName, BusquedaModel searchCriteria) {
-        if (entityType == null) {
-            LOGGER.log(Level.INFO, "Entity not found in cache model: {0} with parameters {1}", new Object[]{entityName, searchCriteria});
-            throw new EntityNotFoundException("Entity not found: " + entityName);
+    /** true si la entidad está en buho.entidades-permitidas (o la lista está vacía). */
+    private boolean entidadPermitida(String nombre) {
+        List<String> permitidas = buhoProperties == null ? null : buhoProperties.getEntidadesPermitidas();
+        if (permitidas == null || permitidas.isEmpty()) {
+            return true;
         }
+        for (String p : permitidas) {
+            if (p != null && p.trim().equalsIgnoreCase(nombre)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
-        Class<?> domainClass = entityType.getJavaType();
-        if (domainClass == null) {
-            LOGGER.log(Level.INFO, "Java type not found for entity: {0} with parameters {1}", new Object[]{entityName, searchCriteria});
-            throw new EntityNotFoundException("Java type not found for entity: " + entityName);
+    /** Entidad raíz de una lectura: debe existir en el modelo y estar permitida; si no, 409. */
+    private EntityType<?> entidadRaiz(String nombre, Long idTrans) {
+        if (nombre == null || nombre.isBlank()) {
+            throw new FiltroInvalidoException("Falta la entidad de la busqueda", null);
         }
-        Utilities.logs(this, "Case encontrada: " + domainClass.getSimpleName());
-        return domainClass;
+        EntityType<?> o = getEntityTypeFromCache(nombre, idTrans);
+        if (o == null || o.getJavaType() == null) {
+            throw entidadNoEncontrada(nombre);
+        }
+        if (!entidadPermitida(o.getName())) {
+            throw new FiltroInvalidoException(limpiar("Entidad no permitida: " + nombre), null);
+        }
+        return o;
+    }
+
+    /** Entidad de una escritura: si no existe, 409; si no está permitida, 403. */
+    private EntityType<?> entidadEscritura(String nombre, Long idTrans) {
+        if (nombre == null || nombre.isBlank()) {
+            throw new FiltroInvalidoException("Falta la entidad a guardar o eliminar", null);
+        }
+        EntityType<?> o = getEntityTypeFromCache(nombre, idTrans);
+        if (o == null || o.getJavaType() == null) {
+            throw entidadNoEncontrada(nombre);
+        }
+        if (!entidadPermitida(o.getName())) {
+            throw new OperacionNoPermitidaException(limpiar("Escritura no permitida sobre " + nombre));
+        }
+        return o;
+    }
+
+    /** Texto apto para log y cabecera: sin saltos de línea y recortado a 300 caracteres. */
+    private static String limpiar(String s) {
+        String r = s == null ? "" : s.replaceAll("[\\r\\n\\t]+", " ");
+        return r.length() > 300 ? r.substring(0, 300) : r;
+    }
+
+    /**
+     * Valida una ruta (a.b.c): no vacía, hasta {@value #MAX_SEGMENTOS_RUTA} segmentos y cada uno
+     * un identificador simple.
+     */
+    private void validarRuta(String entidad, String ruta) {
+        if (ruta == null || ruta.isBlank()) {
+            throw filtroInvalido(entidad, "", null, "ruta vacia", null);
+        }
+        String[] partes = ruta.split("\\.", -1);
+        if (partes.length > MAX_SEGMENTOS_RUTA) {
+            throw filtroInvalido(entidad, ruta, null, "la ruta pasa de " + MAX_SEGMENTOS_RUTA + " segmentos", null);
+        }
+        for (String p : partes) {
+            if (!esIdentificadorJava(p)) {
+                throw filtroInvalido(entidad, ruta, null, "ruta no valida", null);
+            }
+        }
+    }
+
+    /** Nombre de atributo Java (admite letras con tilde, como el compilador). */
+    private static boolean esIdentificadorJava(String s) {
+        if (s == null || s.isEmpty() || !Character.isJavaIdentifierStart(s.charAt(0))) {
+            return false;
+        }
+        for (int i = 1; i < s.length(); i++) {
+            if (!Character.isJavaIdentifierPart(s.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Path de una ruta (a.b.c) desde la raíz; si la ruta o el campo no existen, 409. */
+    private Path<?> resolverRuta(Long idTrans, String ruta, Root from) {
+        String entidad = from.getJavaType().getSimpleName();
+        From join = createJoin(idTrans, ruta, from);
+        String campo = Utilities.getUltimaPosicion(ruta, "\\.");
+        try {
+            return join.get(campo);
+        } catch (RuntimeException e) {
+            throw filtroInvalido(entidad, ruta, null, "campo inexistente", e);
+        }
+    }
+
+    /** Timeout de {@value #DEFAULT_QUERY_TIMEOUT_MS} ms y solo lectura. */
+    private void aplicarTimeout(TypedQuery<?> tq) {
+        tq.setHint("org.hibernate.readOnly", Boolean.TRUE);
+        try {
+            org.hibernate.query.Query<?> hq = tq.unwrap(org.hibernate.query.Query.class);
+            hq.setReadOnly(true);
+            hq.setTimeout(Math.max(1, DEFAULT_QUERY_TIMEOUT_MS / 1000));
+        } catch (RuntimeException e) {
+            LOGGER.log(Level.FINE, "No se pudo poner timeout a la consulta: " + e.getClass().getSimpleName(), e);
+        }
+    }
+
+    /** first y pageSize no negativos; con buho.page-size-maximo, pageSize obligatorio y dentro del tope. */
+    private void validarPaginacion(BusquedaModel b) {
+        String entidad = b.getEntity();
+        if (b.getFirst() != null && b.getFirst() < 0) {
+            throw filtroInvalido(entidad, "first", null, "first no puede ser negativo", null);
+        }
+        if (b.getPageSize() != null && b.getPageSize() < 0) {
+            throw filtroInvalido(entidad, "pageSize", null, "pageSize no puede ser negativo", null);
+        }
+        int tope = buhoProperties == null ? 0 : buhoProperties.getPageSizeMaximo();
+        if (tope > 0 && (b.getPageSize() == null || b.getPageSize() > tope)) {
+            throw filtroInvalido(entidad, "pageSize", null, "pageSize obligatorio y como maximo " + tope, null);
+        }
+    }
+
+    /** Consulta tan anidada que agotó la pila: se responde como filtro inválido. */
+    private FiltroInvalidoException demasiadoAnidada(String entidad) {
+        return new FiltroInvalidoException(limpiar("Consulta demasiado anidada sobre " + entidad), null);
+    }
+
+    /** Motivo para la cabecera sin datos del cliente: el de una conversión o el tipo de error. */
+    private static String motivoSeguro(Exception e) {
+        if (e instanceof ValorNoConvertibleException) {
+            return e.getMessage();
+        }
+        if (e instanceof IllegalArgumentException && e.getMessage() != null
+            && e.getMessage().contains("Unable to locate Attribute")) {
+            return "campo inexistente (Unable to locate Attribute)";
+        }
+        return "no se pudo construir el filtro (" + e.getClass().getSimpleName() + ")";
+    }
+
+    /** Campo de la clase o de sus padres, accesible; null si no existe o es estático. */
+    private static Field campo(Class<?> clase, String nombre) {
+        for (Class<?> c = clase; c != null && c != Object.class; c = c.getSuperclass()) {
+            try {
+                Field f = c.getDeclaredField(nombre);
+                if (Modifier.isStatic(f.getModifiers())) {
+                    return null;
+                }
+                f.setAccessible(true);
+                return f;
+            } catch (NoSuchFieldException e) {
+                // sigue con la clase padre
+            }
+        }
+        return null;
     }
 
     private void updateJoinMappings(Long transactionId, Class<?> domainClass) {
@@ -219,13 +380,14 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                 hq.setReadOnly(true);
                 hq.setFetchSize(DEFAULT_FETCH_SIZE);
                 hq.setTimeout(Math.max(1, DEFAULT_QUERY_TIMEOUT_MS / 1000));
-            } catch (Exception ignore) {
-                if (buhoProperties.isDebug()) LOGGER.log(Level.INFO, "Error al settear hints para la consulta: {0}", ignore.getMessage());
+            } catch (RuntimeException e) {
+                LOGGER.log(Level.FINE, "No se pudieron poner los hints de la consulta: " + e.getClass().getSimpleName(), e);
             }
 
             return typedQuery;
+        } catch (FiltroInvalidoException e) {
+            throw e;
         } catch (Exception e) {
-            LOGGER.log(Level.SEVERE, "Error creating TypedQuery", e);
             throw new IllegalStateException("Failed to create TypedQuery", e);
         }
     }
@@ -234,6 +396,8 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
         try {
             Map<String, String> orders = busq.getOrders();
             if (orders == null || orders.isEmpty()) return;
+            // Con DISTINCT sobre columnas el id no está en la selección y la base rechaza ordenar por él.
+            if (!Boolean.FALSE.equals(busq.getDistinct()) && isMultiColumnQuery(busq)) return;
 
             EntityType<?> entityType = getEntityTypeFromCache(root.getJavaType().getSimpleName(), idTrans);
             if (entityType == null) return;
@@ -251,89 +415,67 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
         }
     }
 
+    /**
+     * Paginación por cursor: con seek=true exige cursorField y cursorDirection (ASC o DESC). Sin
+     * cursorValue es la primera página y no filtra. Cualquier dato del cursor inválido da 409.
+     */
     private void applySeekPagination(Long idTrans, BusquedaModel busq, CriteriaBuilder builder, CriteriaQuery<?> query, Root<?> root) {
         if (!Boolean.TRUE.equals(busq.getSeek())) return;
-        if (busq.getCursorField() == null || busq.getCursorDirection() == null || busq.getCursorValue() == null) return;
-
-        try {
-            String key = busq.getCursorField();
-            String nameField = Utilities.getUltimaPosicion(key, "\\.");
-            From<?, ?> join = createJoin(idTrans, key, root);
-
-            EntityType<?> et = getEntityTypeFromCache(join.getJavaType().getSimpleName(), idTrans);
-            if (et == null) return;
-            Attribute<?, ?> metaField = et.getAttribute(nameField);
-            Class<?> fieldType = metaField.getJavaType();
-
-            Object cursorVal = castToType(fieldType, busq.getCursorValue());
-
-            EntityType<?> rootEt = getEntityTypeFromCache(root.getJavaType().getSimpleName(), idTrans);
-            SingularAttribute<?, ?> idAttr = rootEt.getId(rootEt.getIdType().getJavaType());
-            String idName = idAttr.getName();
-            Path<?> idPath = root.get(idName);
-
-            Predicate seekPredicate;
-
-            Object cursorIdVal = busq.getCursorIdValue();
-            if (cursorIdVal != null) {
-                Object castIdVal = castToType(idAttr.getJavaType(), cursorIdVal);
-                Predicate main;
-                Predicate tie;
-                Predicate eq;
-
-                if ("ASC".equalsIgnoreCase(busq.getCursorDirection())) {
-                    main = builder.greaterThan(join.get(nameField), (Comparable) cursorVal);
-                    tie = builder.greaterThan((Expression<? extends Comparable>) idPath, (Comparable) castIdVal);
-                } else {
-                    main = builder.lessThan(join.get(nameField), (Comparable) cursorVal);
-                    tie = builder.lessThan((Expression<? extends Comparable>) idPath, (Comparable) castIdVal);
-                }
-                eq = builder.equal(join.get(nameField), cursorVal);
-                seekPredicate = builder.or(main, builder.and(eq, tie));
-            } else {
-                if ("ASC".equalsIgnoreCase(busq.getCursorDirection())) {
-                    seekPredicate = builder.greaterThan(join.get(nameField), (Comparable) cursorVal);
-                } else {
-                    seekPredicate = builder.lessThan(join.get(nameField), (Comparable) cursorVal);
-                }
+        String entidad = root.getJavaType().getSimpleName();
+        if (busq.getCursorField() == null || busq.getCursorField().isBlank() || busq.getCursorDirection() == null) {
+            throw filtroInvalido(entidad, "cursorField", null, "seek necesita cursorField y cursorDirection", null);
+        }
+        String dir = busq.getCursorDirection().trim().toUpperCase(Locale.ROOT);
+        if (!"ASC".equals(dir) && !"DESC".equals(dir)) {
+            throw filtroInvalido(entidad, "cursorDirection", null, "direccion no valida (ASC o DESC)", null);
+        }
+        if (busq.getCursorValue() == null) {
+            if (busq.getCursorIdValue() != null) {
+                throw filtroInvalido(entidad, "cursorIdValue", null, "cursorIdValue sin cursorValue", null);
             }
+            return; // primera página
+        }
+        String key = busq.getCursorField();
+        Path campo = resolverRuta(idTrans, key, root);
+        Object cursorVal = castToType(entidad, key, campo.getJavaType(), busq.getCursorValue());
 
-            Predicate existing = query.getRestriction();
-            if (existing != null) {
-                query.where(builder.and(existing, seekPredicate));
-            } else {
-                query.where(seekPredicate);
-            }
-        } catch (Exception e) {
-            LOGGER.log(Level.FINE, "applySeekPagination error", e);
+        EntityType<?> rootEt = getEntityTypeFromCache(root.getJavaType().getSimpleName(), idTrans);
+        SingularAttribute<?, ?> idAttr = rootEt.getId(rootEt.getIdType().getJavaType());
+        Path idPath = root.get(idAttr.getName());
+        boolean asc = "ASC".equals(dir);
+
+        Predicate seekPredicate;
+        Predicate main = asc ? builder.greaterThan(campo, (Comparable) cursorVal) : builder.lessThan(campo, (Comparable) cursorVal);
+        Object cursorIdVal = busq.getCursorIdValue();
+        if (cursorIdVal != null) {
+            Object castIdVal = castToType(entidad, "cursorIdValue", idAttr.getJavaType(), cursorIdVal);
+            Predicate tie = asc ? builder.greaterThan(idPath, (Comparable) castIdVal) : builder.lessThan(idPath, (Comparable) castIdVal);
+            seekPredicate = builder.or(main, builder.and(builder.equal(campo, cursorVal), tie));
+        } else {
+            seekPredicate = main;
+        }
+
+        Predicate existing = query.getRestriction();
+        if (existing != null) {
+            query.where(builder.and(existing, seekPredicate));
+        } else {
+            query.where(seekPredicate);
         }
     }
 
-    private Object castToType(Class<?> type, Object val) {
-        if (val == null) return null;
+    /** Valor del cursor convertido al tipo del campo, con las mismas reglas que los filtros; si no, 409. */
+    private Object castToType(String entidad, String campo, Class<?> type, Object val) {
+        BusquedaModel.WhereCondition wc = new BusquedaModel.WhereCondition("EQ", Collections.singletonList(val));
+        wc.setUpper(false);
+        wc.setTrim(false);
         try {
-            if (type == String.class) return val.toString();
-            if (type == Integer.class || type == int.class) return Integer.valueOf(val.toString());
-            if (type == Long.class || type == long.class) return Long.valueOf(val.toString());
-            if (type == Double.class || type == double.class) return Double.valueOf(val.toString());
-            if (type == Float.class || type == float.class) return Float.valueOf(val.toString());
-            if (type == Short.class || type == short.class) return Short.valueOf(val.toString());
-            if (type == Byte.class || type == byte.class) return Byte.valueOf(val.toString());
-            if (type == Boolean.class || type == boolean.class) return Boolean.valueOf(val.toString());
-            if (type == java.math.BigDecimal.class) return new java.math.BigDecimal(val.toString());
-            if (type == java.util.Date.class) {
-                if (val instanceof java.util.Date) return val;
-                try {
-//                    return DatatypeConverter.parseDateTime(val.toString()).getTime();
-                    return new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss").parse(val.toString());
-                } catch (Exception ignore) {
-                    return new java.text.SimpleDateFormat("yyyy-MM-dd").parse(val.toString());
-                }
+            List<Object> l = wc.getValuesCast(type);
+            if (l.isEmpty() || !(l.get(0) instanceof Comparable)) {
+                throw new ValorNoConvertibleException("valor no convertible a " + type.getSimpleName());
             }
-            return val;
-        } catch (Exception e) {
-            LOGGER.log(Level.FINE, "castToType fallback " + type + " val: " + val, e);
-            return val;
+            return l.get(0);
+        } catch (ValorNoConvertibleException e) {
+            throw filtroInvalido(entidad, campo, null, e.getMessage(), null);
         }
     }
 
@@ -357,15 +499,12 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                         int idx = tempMap.size();
                         try {
                             tempMap.put("col_" + idx, single.get(idx));
-                        } catch (Exception ignore) {
-                            // Elemento sin acceso por índice
+                        } catch (RuntimeException e) {
+                            LOGGER.log(Level.FINE, "Elemento de la tupla sin acceso por indice " + idx + ": " + e.getClass().getSimpleName());
                         }
                     }
                 });
                 resultp.add(tempMap);
-            }
-            if (resultp.size() == 0) {
-                return null;
             }
             if (busq.getUnproxy()) {
                 Hibernate.unproxy(resultp);
@@ -374,26 +513,9 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
         } else {
             if (Boolean.TRUE.equals(busq.getResolverDto())) {
                 try {
-                    Map<String, Object> mappers = applicationContext.getBeansWithAnnotation(Mapper.class);
-
-                    String classMapper = busq.getEntity() + "Mapper";
-                    for (Map.Entry<String, Object> entry : mappers.entrySet()) {
-                        Object instance = entry.getValue();
-                        Class<?> aClass = instance.getClass();
-
-                        if (aClass.getName().contains("$$")) {
-                            aClass = aClass.getSuperclass();
-                        }
-
-                        if (aClass.getSimpleName().startsWith(classMapper)) {
-                            for (Method m : aClass.getMethods()) {
-                                Class<?>[] types = m.getParameterTypes();
-                                if ("toDto".equals(m.getName()) && types.length > 0 && types[0].equals(List.class)) {
-                                    LOGGER.log(Level.FINE, aClass.getSimpleName() + " Encontrado " + m);
-                                    return (List) m.invoke(instance, tuples);
-                                }
-                            }
-                        }
+                    Object[] mapper = buscarMapper(busq.getEntity());
+                    if (mapper != null) {
+                        return (List) ((Method) mapper[1]).invoke(mapper[0], tuples);
                     }
                 } catch (Exception e) {
                     LOGGER.log(Level.WARNING, "No se pudo aplicar el mapper toDto de " + busq.getEntity() + ", se devuelven las entidades", e);
@@ -405,61 +527,92 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
         }
     }
 
+    /**
+     * Bean y método toDto(List) del mapper de la entidad (clase que empieza por entidad + "Mapper", sin distinguir mayúsculas),
+     * o null si no hay. Recorre las definiciones de beans sin crearlos y guarda el resultado por entidad;
+     * avisa una vez cuando no hay mapper.
+     */
+    private Object[] buscarMapper(String entidad) {
+        Object[] encontrado = cache.getMappers().computeIfAbsent(entidad, e -> {
+            if (applicationContext != null) {
+                String prefijo = e + "Mapper";
+                for (String nombre : applicationContext.getBeanDefinitionNames()) {
+                    Class<?> tipo = applicationContext.getType(nombre, false);
+                    if (tipo == null || !ClassUtils.getUserClass(tipo).getSimpleName().regionMatches(true, 0, prefijo, 0, prefijo.length())) {
+                        continue;
+                    }
+                    for (Method m : ClassUtils.getUserClass(tipo).getMethods()) {
+                        Class<?>[] types = m.getParameterTypes();
+                        if ("toDto".equals(m.getName()) && types.length > 0 && types[0].equals(List.class)) {
+                            LOGGER.log(Level.FINE, "resolverDto: " + e + " usa " + nombre + "." + m.getName());
+                            return new Object[]{applicationContext.getBean(nombre), m};
+                        }
+                    }
+                }
+            }
+            LOGGER.log(Level.WARNING, "resolverDto: no hay un bean " + e + "Mapper con toDto(List); se devuelven las entidades de " + e);
+            return new Object[0];
+        });
+        return encontrado.length == 0 ? null : encontrado;
+    }
+
+    /**
+     * From sobre el que se lee el último segmento de la ruta (a.b.c -> join a.b). Los joins son
+     * LEFT, para que ordenar o seleccionar por una relación nula no quite filas, y se reusan por
+     * petición. Una ruta inválida, que no pase por entidades o que llegue a una entidad no
+     * permitida responde 409; nunca devuelve null.
+     */
     private From createJoin(Long idTrans, String key, Root from) {
-        try {
-            Map<String, Object> j = joinMappings.get(idTrans);
-            if (j == null) {
-                j = new LinkedHashMap<>();
-            }
-            String joinKey = key.contains(".") ? key.substring(0, key.lastIndexOf(".")) : key;
-
-            if (j.containsKey(joinKey)) {
-                return (From) j.get(joinKey);
-            }
-
-            From join = from;
-            String[] pathParts = key.split("\\.");
-            if (pathParts.length <= 1) {
-                return from;
-            }
-
-            StringBuilder currentPath = new StringBuilder();
-
-            for (int i = 0; i < pathParts.length - 1; i++) {
-                String part = pathParts[i];
-
-                if (currentPath.length() > 0) currentPath.append(".");
-                currentPath.append(part);
-                String currentPathStr = currentPath.toString();
-
-                if (j.containsKey(currentPathStr)) {
-                    join = (From) j.get(currentPathStr);
-                    continue;
-                }
-
-                Class<?> attributeType = join.get(part).getJavaType();
-
-                boolean isEntity = attributeType.isAnnotationPresent(Entity.class) &&
-                                   !isBasicType(attributeType) &&
-                                   !attributeType.isAnnotationPresent(Embeddable.class) &&
-                                   !attributeType.getSimpleName().endsWith("PK");
-
-                if (isEntity) {
-                    join = join.join(part, JoinType.INNER);
-                    LOGGER.fine("Created JOIN: " + currentPathStr + " -> " + join.getJavaType().getSimpleName());
-                } else {
-                    LOGGER.fine("Skip JOIN for: " + currentPathStr + " (type: " + attributeType.getSimpleName() + ")");
-                }
-                j.put(currentPathStr, join);
-            }
-
-            joinMappings.put(idTrans, j);
-            return join;
-
-        } catch (Exception e) {
-            LOGGER.log(Level.SEVERE, "findProperty key " + key, e);
+        String entidad = from.getJavaType().getSimpleName();
+        validarRuta(entidad, key);
+        String[] pathParts = key.split("\\.");
+        if (pathParts.length <= 1) {
+            return from;
         }
-        return null;
+        Map<String, Object> j = joinMappings.computeIfAbsent(idTrans, k -> new LinkedHashMap<>());
+        From join = from;
+        StringBuilder currentPath = new StringBuilder();
+        for (int i = 0; i < pathParts.length - 1; i++) {
+            String part = pathParts[i];
+            if (currentPath.length() > 0) currentPath.append(".");
+            currentPath.append(part);
+            String currentPathStr = currentPath.toString();
+
+            Object previo = j.get(currentPathStr);
+            if (previo instanceof From) {
+                join = (From) previo;
+                continue;
+            }
+            Class<?> attributeType;
+            try {
+                attributeType = join.get(part).getJavaType();
+            } catch (RuntimeException e) {
+                throw filtroInvalido(entidad, key, null, "ruta inexistente", e);
+            }
+            boolean isEntity = attributeType.isAnnotationPresent(Entity.class) &&
+                               !isBasicType(attributeType) &&
+                               !attributeType.isAnnotationPresent(Embeddable.class) &&
+                               !attributeType.getSimpleName().endsWith("PK");
+            if (!isEntity) {
+                throw filtroInvalido(entidad, key, null, "la ruta no pasa por una entidad", null);
+            }
+            if (!entidadPermitida(nombreEntidad(attributeType))) {
+                throw filtroInvalido(entidad, key, null, "la ruta llega a una entidad no permitida", null);
+            }
+            join = join.join(part, JoinType.LEFT);
+            LOGGER.fine("Created JOIN: " + currentPathStr + " -> " + join.getJavaType().getSimpleName());
+            j.put(currentPathStr, join);
+        }
+        return join;
+    }
+
+    /** Nombre JPA de la entidad (el de @Entity(name) o el simple de la clase). */
+    private String nombreEntidad(Class<?> clase) {
+        try {
+            return getEntityManager().getMetamodel().entity(clase).getName();
+        } catch (RuntimeException e) {
+            return clase.getSimpleName();
+        }
     }
 
     private boolean isBasicType(Class<?> clazz) {
@@ -524,28 +677,17 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
     }
 
 
+    /** GROUP BY de groupsBy; una clave vacía o inexistente responde 409. */
     private void processGroupBy(Long idTrans, BusquedaModel busq, CriteriaQuery query, Root from) {
-        try {
-            if (busq.getGroupsBy() != null && busq.getGroupsBy().size() > 0) {
-                List<Expression<Object>> groups = new ArrayList<>(busq.getFunctions().size());
-                busq.getGroupsBy().forEach((key) -> {
-                    if (!(key.trim() == "")) {
-                        String nameField = Utilities.getUltimaPosicion(key, "\\.");
-                        From join = from;
-                        try {
-                            join = createJoin(idTrans, key, from);
-                            groups.add(join.get(nameField));
-                        } catch (Exception e) {
-                            LOGGER.log(Level.SEVERE, "findProperty key " + key, e);
-                        }
-                    }
-                });
-                query.groupBy(groups);
-                Utilities.logs(this, "Procesando grupos de agrupacion");
-            }
-        } catch (Exception e) {
-            LOGGER.log(Level.SEVERE, "", e);
+        if (busq.getGroupsBy() == null || busq.getGroupsBy().isEmpty()) {
+            return;
         }
+        List<Expression<?>> groups = new ArrayList<>(busq.getGroupsBy().size());
+        for (String key : busq.getGroupsBy()) {
+            groups.add(resolverRuta(idTrans, key, from));
+        }
+        query.groupBy(groups);
+        Utilities.logs(this, "Procesando grupos de agrupacion");
     }
 
     /**
@@ -558,163 +700,129 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
      * @param query   Objeto con selección de la tabla
      */
     private void processOrderBY(Long idTrans, CriteriaBuilder builder, Root from, Map<String, String> orders, CriteriaQuery query) {
-        try {
-            if (orders == null) {
-                return;
+        if (orders == null || orders.isEmpty()) {
+            return;
+        }
+        String entidad = from.getJavaType().getSimpleName();
+        List<Order> ordersby = new ArrayList<>(orders.size());
+        for (Map.Entry<String, String> entry : orders.entrySet()) {
+            String key = entry.getKey() == null ? "" : entry.getKey();
+            String ruta = key;
+            String func = null;
+            int dosPuntos = key.indexOf(':');
+            if (dosPuntos >= 0) {
+                ruta = key.substring(0, dosPuntos);
+                func = key.substring(dosPuntos + 1);
             }
-            if (orders.size() == 0) {
-                return;
+            String dir = entry.getValue() == null ? "" : entry.getValue().trim().toUpperCase(Locale.ROOT);
+            if (!"ASC".equals(dir) && !"DESC".equals(dir)) {
+                throw filtroInvalido(entidad, ruta, null, "direccion de orden no valida (ASC o DESC)", null);
             }
-            List<Order> ordersby = new ArrayList<>(orders.size());
-            orders.entrySet().forEach((Map.Entry<String, String> entry) -> {
-                String key = entry.getKey();
-                if (!(key.trim() == "")) {
-                    String nameField = Utilities.getUltimaPosicion(key, "\\.");
-                    String func = null;
-                    if (nameField.contains(":")) {
-                        String[] split = nameField.split(":");
-                        nameField = split[0];
-                        func = split[1];
+            Expression e = resolverRuta(idTrans, ruta, from);
+            if (func != null) {
+                e = funcionDeOrden(entidad, ruta, func, builder, e);
+            }
+            ordersby.add("ASC".equals(dir) ? builder.asc(e) : builder.desc(e));
+        }
+        query.orderBy(ordersby);
+        Utilities.logs(this, "Procesando ordenaciones " + ordersby.size());
+    }
+
+    /** Función de un orden "campo:func": length, trim o las dos juntas; otra responde 409. */
+    private Expression funcionDeOrden(String entidad, String ruta, String func, CriteriaBuilder builder, Expression e) {
+        String f = func.trim().toLowerCase(Locale.ROOT);
+        boolean length = f.contains("length");
+        boolean trim = f.contains("trim");
+        String resto = f.replace("length", "").replace("trim", "").replaceAll("[^a-z]", "");
+        if (!resto.isEmpty() || (!length && !trim)) {
+            throw filtroInvalido(entidad, ruta, null, "funcion de orden no permitida (length o trim)", null);
+        }
+        if (length && trim) {
+            return builder.length(builder.trim(e));
+        }
+        return length ? builder.length(e) : builder.trim(e);
+    }
+
+    /**
+     * SELECT de la consulta. En functions, clave igual al valor es una proyección (la ruta debe
+     * existir); clave distinta es una función de buho.funciones-permitidas cuyos argumentos son
+     * rutas (date_trunc y extract admiten además la unidad como primer argumento). En columns,
+     * cada ruta sale con su nombre como alias. Una ruta o función inválida responde 409; nunca
+     * se cambia por un literal ni por la entidad entera.
+     */
+    private void processFunction(Long idTrans, BusquedaModel busq, CriteriaBuilder builder, CriteriaQuery query, Root from) {
+        String entidad = from.getJavaType().getSimpleName();
+        if (busq.getFunctions() != null && busq.getFunctions().size() > 0) {
+            List<Selection<?>> multSele = new ArrayList<>(busq.getFunctions().size());
+            for (Map.Entry<String, Object> f : busq.getFunctions().entrySet()) {
+                String key = f.getKey();
+                Object value = f.getValue();
+                if (key == null || value == null) {
+                    throw filtroInvalido(entidad, "functions", null, "funcion o columna vacia", null);
+                }
+                List<Object> vals = new ArrayList<>();
+                if (value instanceof Collection) {
+                    vals.addAll((Collection<?>) value);
+                } else {
+                    vals.add(value.toString());
+                }
+                if (vals.isEmpty()) {
+                    throw filtroInvalido(entidad, "functions", null, "funcion sin columnas", null);
+                }
+                if (key.equalsIgnoreCase(value.toString())) {
+                    for (Object ob : vals) {
+                        multSele.add(resolverRuta(idTrans, String.valueOf(ob), from));
                     }
-                    From join = from;
-                    try {
-                        join = createJoin(idTrans, key, from);
-                        if ("ASC".equalsIgnoreCase(entry.getValue())) {
-                            if (func == null) {
-                                ordersby.add(builder.asc(join.get(nameField)));
-                            } else {
-                                Expression length = null;
-                                if (func.toLowerCase().contains("length") && func.toLowerCase().contains("trim")) {
-                                    length = builder.length(builder.trim(join.get(nameField)));
-                                } else if (func.toLowerCase().contains("length")) {
-                                    length = builder.length(join.get(nameField));
-                                } else if (func.toLowerCase().contains("trim")) {
-                                    length = builder.trim(join.get(nameField));
-                                }
-                                if (length == null) {
-                                    ordersby.add(builder.asc(join.get(nameField)));
-                                } else {
-                                    ordersby.add(builder.asc(length));
-                                }
-                            }
-                        } else {
-                            if (func == null) {
-                                ordersby.add(builder.desc(join.get(nameField)));
-                            } else {
-                                Expression length = null;
-                                if (func.toLowerCase().contains("length") && func.toLowerCase().contains("trim")) {
-                                    length = builder.length(builder.trim(join.get(nameField)));
-                                } else if (func.toLowerCase().contains("length")) {
-                                    length = builder.length(join.get(nameField));
-                                } else if (func.toLowerCase().contains("trim")) {
-                                    length = builder.trim(join.get(nameField));
-                                }
-
-                                if (length == null) {
-                                    ordersby.add(builder.desc(join.get(nameField)));
-                                } else {
-                                    ordersby.add(builder.desc(length));
-                                }
-                            }
-                        }
-
-                    } catch (Exception e) {
-                        LOGGER.log(Level.SEVERE, "findProperty key " + key, e);
+                    continue;
+                }
+                String nombre = funcionPermitida(entidad, key);
+                Expression[] c = new Expression[vals.size()];
+                for (int i = 0; i < vals.size(); i++) {
+                    String arg = String.valueOf(vals.get(i)).trim();
+                    if (i == 0 && ("date_trunc".equals(nombre) || "extract".equals(nombre))
+                        && UNIDADES_FECHA.contains(arg.toLowerCase(Locale.ROOT))) {
+                        c[i] = builder.literal(arg.toLowerCase(Locale.ROOT));
+                    } else {
+                        c[i] = resolverRuta(idTrans, arg, from);
                     }
                 }
-            });
-            if (ordersby.size() > 0) {
-                query.orderBy(ordersby);
-                Utilities.logs(this, "Procesando ordenaciones " + ordersby.size());
+                multSele.add(builder.function(nombre, Object.class, c));
             }
-            Utilities.logs(this, "Sin ordenaciones");
-        } catch (Exception e) {
-            LOGGER.log(Level.SEVERE, "", e);
+            query.multiselect(multSele);
+            Utilities.logs(this, "Procesando columnas");
+        } else if (busq.getColumns() != null && !busq.getColumns().isEmpty()) {
+            // columns: SELECT de las rutas indicadas (admite joins "propietario.predio.claveCat"),
+            // con el nombre completo como alias; el resultado es List<Map<String, Object>>.
+            List<Selection<?>> selections = new ArrayList<>(busq.getColumns().size());
+            for (String col : busq.getColumns()) {
+                selections.add(resolverRuta(idTrans, col, from).alias(col));
+            }
+            query.multiselect(selections);
+            Utilities.logs(this, "Procesando columns: " + busq.getColumns().size() + " columnas seleccionadas");
+        } else {
+            Utilities.logs(this, "Procesando toda la entidad");
+            query.select(from);
         }
     }
 
-    private void processFunction(Long idTrans, BusquedaModel busq, CriteriaBuilder builder, CriteriaQuery query, Root from) {
-        try {
-            if (busq.getFunctions() != null && busq.getFunctions().size() > 0) {
-                List<Expression<Object>> multSele = new ArrayList<>(busq.getFunctions().size());
-                busq.getFunctions().forEach((key, value) -> {
-                    List<Object> vals = new ArrayList<>();
-                    if (value instanceof Collection) {
-                        vals.addAll((Collection<?>) value);
-                    } else {
-                        vals.add(value.toString());
-                    }
-                    String nameField = "";
-                    From join = from;
-                    if (vals.size() > 0) {
-                        int count_ = 0;
-                        Expression[] c = new Expression[vals.size()];
-                        for (Object ob : vals) {
-                            nameField = Utilities.getUltimaPosicion(ob + "", "\\.");
-                            join = createJoin(idTrans, ob + "", from);
-                            Path path = null;
-                            try {
-                                path = join.get(nameField);
-                            } catch (Exception v) {
-                                LOGGER.log(Level.WARNING, String.valueOf(v.getMessage()));
-                            }
-                            if (path != null) {
-                                c[count_] = path;
-                            } else {
-                                c[count_] = builder.literal(nameField);
-                            }
-                            count_++;
-                        }
-                        Class clazz = Object.class;
-                        if (key.equalsIgnoreCase(value.toString())) {
-                            multSele.addAll(Arrays.<Expression<Object>>asList(c));
-                        } else {
-                            LOGGER.log(Level.INFO, "processFunction Key " + key + " clazz " + clazz + " c " + c);
-                            multSele.add(builder.function(key, clazz, c));
-                        }
-                    }
-                });
-                query.multiselect(multSele);
-                Utilities.logs(this, "Procesando columnas");
-
-            } else if (busq.getColumns() != null && !busq.getColumns().isEmpty()) {
-                // ═══════════════════════════════════════════════════════════════
-                // COLUMNS: Selección de columnas específicas.
-                // Soporta rutas con joins: "propietario.predio.claveCat"
-                // Genera: SELECT col1, col2, col3 ... en vez de SELECT *
-                // Resultado: List<Map<String, Object>> con alias como keys
-                // ═══════════════════════════════════════════════════════════════
-                List<Selection<?>> selections = new ArrayList<>(busq.getColumns().size());
-                for (String col : busq.getColumns()) {
-                    String nameField = Utilities.getUltimaPosicion(col, "\\.");
-                    From join = createJoin(idTrans, col, from);
-                    if (join == null) {
-                        join = from;
-                    }
-                    try {
-                        // Usar el nombre completo como alias para identificar en el resultado
-                        Path path = join.get(nameField);
-                        selections.add(path.alias(col));
-                    } catch (Exception e) {
-                        LOGGER.log(Level.WARNING, "Column no encontrada: " + col + " en " + join.getJavaType().getSimpleName(), e);
-                    }
-                }
-                if (!selections.isEmpty()) {
-                    query.multiselect(selections);
-                    Utilities.logs(this, "Procesando columns: " + busq.getColumns().size() + " columnas seleccionadas");
-                } else {
-                    Utilities.logs(this, "Ninguna columna válida, seleccionando entidad completa");
-                    query.select(from);
-                }
-
-            } else {
-
-                Utilities.logs(this, "Procesando toda la entidad");
-                query.select(from);
-            }
-        } catch (Exception f) {
-            LOGGER.log(Level.SEVERE, "", f);
+    /**
+     * Nombre canónico (minúsculas) de una función de buho.funciones-permitidas. Debe ser un
+     * identificador simple y estar en la lista, sin distinguir mayúsculas; si no, 409.
+     */
+    private String funcionPermitida(String entidad, String nombre) {
+        String n = nombre == null ? "" : nombre.trim();
+        if (!IDENTIFICADOR.matcher(n).matches()) {
+            throw filtroInvalido(entidad, "functions", null, "nombre de funcion no valido", null);
         }
+        List<String> permitidas = buhoProperties == null ? null : buhoProperties.getFuncionesPermitidas();
+        if (permitidas != null) {
+            for (String p : permitidas) {
+                if (p != null && p.trim().equalsIgnoreCase(n)) {
+                    return p.trim().toLowerCase(Locale.ROOT);
+                }
+            }
+        }
+        throw filtroInvalido(entidad, "functions", null, "funcion no permitida: " + n, null);
     }
 
     /**
@@ -728,92 +836,92 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
      * @return
      */
     private Predicate[] processWhere(Long idTrans, CriteriaBuilder builder, Root from, Map<String, Object> filtros, CriteriaQuery query) {
-        try {
-            List<Predicate> predicates = new ArrayList<>();
-            if (filtros == null) {
-                Utilities.logs(this, "Predicates agregados al query 0");
-                return new Predicate[0];
-            }
-            if (filtros.size() == 0) {
-                Utilities.logs(this, "Predicates agregados al query 0");
-                return new Predicate[0];
-            }
-            filtros.entrySet().forEach((Map.Entry<String, Object> entry) -> {
-                String key = entry.getKey();
-                if (!(key.trim() == "")) {
-                    BusquedaModel.WhereCondition condicion = null;
-                    if (entry.getValue() instanceof BusquedaModel.WhereCondition) {
-                        condicion = (BusquedaModel.WhereCondition) entry.getValue();
-                    } else {
-                        condicion = new BusquedaModel.WhereCondition(Arrays.asList(entry.getValue()));
-                    }
-                    Predicate findProperty = null;
-                    From join = from;
-                    String nameField = Utilities.getUltimaPosicion(key, "\\.");
-                    try {
-                        join = createJoin(idTrans, key, from);
-                        if (join == null) {
-                            LOGGER.log(Level.WARNING, "createJoin retornó null para key: " + key + ", usando root");
-                            join = from;
-                        }
-                        findProperty = getPredicateField(idTrans, builder, nameField, join, condicion, from, null);
-                    } catch (FiltroInvalidoException e) {
-                        throw e;
-                    } catch (Exception e) {
-                        throw filtroInvalido(join != null ? join.getJavaType().getSimpleName() : "null", key, condicion, e.getMessage(), e);
-                    }
-                    if (findProperty != null) {
-                        predicates.add(findProperty);
-                    }
-                }
-            });
-            if (predicates.size() > 0) {
-                Predicate[] result = new Predicate[predicates.size()];
-                result = predicates.toArray(result);
-                query.where(predicates.toArray(result));
-                Utilities.logs(this, "Predicates agregados al query : " + predicates.size());
-                return result;
-            }
+        if (filtros == null || filtros.isEmpty()) {
             Utilities.logs(this, "Predicates agregados al query 0");
-        } catch (FiltroInvalidoException e) {
-            throw e;
-        } catch (Exception e) {
-            LOGGER.log(Level.FINE, "BusquedaDinamica " + filtros);
-            LOGGER.log(Level.SEVERE, "", e);
+            return new Predicate[0];
         }
-        return null;
+        String entidad = from.getJavaType().getSimpleName();
+        List<Predicate> predicates = new ArrayList<>(filtros.size());
+        for (Map.Entry<String, Object> entry : filtros.entrySet()) {
+            String key = entry.getKey();
+            BusquedaModel.WhereCondition condicion = condicionAnidada(entidad, key, entry.getValue());
+            if (condicion == null) {
+                throw filtroInvalido(entidad, key, null, "condicion no reconocida", null);
+            }
+            From join = createJoin(idTrans, key, from);
+            String nameField = Utilities.getUltimaPosicion(key, "\\.");
+            Predicate findProperty;
+            try {
+                findProperty = getPredicateField(idTrans, builder, nameField, join, condicion, from, null);
+            } catch (FiltroInvalidoException e) {
+                throw e;
+            } catch (Exception e) {
+                throw filtroInvalido(entidad, key, condicion, motivoSeguro(e), e);
+            }
+            if (findProperty == null) {
+                throw filtroInvalido(entidad, key, condicion, "no se pudo construir el filtro", null);
+            }
+            predicates.add(findProperty);
+        }
+        Predicate[] result = predicates.toArray(new Predicate[0]);
+        query.where(result);
+        Utilities.logs(this, "Predicates agregados al query : " + predicates.size());
+        return result;
     }
 
     /**
-     * Procesa los predicados para la consulta.
-     *
-     * @param idTrans
-     * @param builder   Permite crear las predicados para la conculta.
-     * @param nameField Nombre del campo a filtrar.
-     * @param join      Join hacia la tabla relacionada.
-     * @param condicion Objecto con la condición where para la tabla.
-     * @param from
-     * @return Predicado sobre el join realizado
+     * Predicado de una condición sobre {@code join.nameField}. Lleva la cuenta del anidamiento
+     * (OR/AND/CASE): pasar de {@value #MAX_PROFUNDIDAD} niveles responde 409.
      */
     private Predicate getPredicateField(Long idTrans, CriteriaBuilder builder, String nameField, From join, BusquedaModel.WhereCondition condicion, Root from, BusquedaModel.WhereCondition condicionPrin) {
+        int[] nivel = PROFUNDIDAD.get();
+        nivel[0]++;
+        try {
+            if (nivel[0] > MAX_PROFUNDIDAD) {
+                throw filtroInvalido(join.getJavaType().getSimpleName(), nameField, condicion,
+                        "condiciones anidadas en mas de " + MAX_PROFUNDIDAD + " niveles", null);
+            }
+            return predicado(idTrans, builder, nameField, join, condicion, from, condicionPrin);
+        } finally {
+            nivel[0]--;
+        }
+    }
+
+    /**
+     * Arma el predicado. Un campo que es una relación (@ManyToOne) se compara por su id. Un
+     * comparador desconocido, una condición sin valores (salvo IS_NULL y similares) o un valor
+     * que no se puede convertir responden 409.
+     */
+    private Predicate predicado(Long idTrans, CriteriaBuilder builder, String nameField, From join, BusquedaModel.WhereCondition condicion, Root from, BusquedaModel.WhereCondition condicionPrin) {
         String clazzNameJoin = join.getJavaType().getSimpleName();
         try {
+            if (condicion == null || condicion.getComparador() == null || condicion.getComparador().isBlank()) {
+                throw filtroInvalido(clazzNameJoin, nameField, condicion, "sin comparador", null);
+            }
+            String comp = condicion.getComparador().trim().toUpperCase(Locale.ROOT);
             EntityType o = getEntityTypeFromCache(clazzNameJoin, idTrans);
             Attribute metaField = null;
             Expression path = null;
+            Path campoBase = null;
+            Class<?> tipo = null;
             if (!nameField.equalsIgnoreCase("SELECTCASE")) {
                 if (o == null) {
                     throw filtroInvalido(clazzNameJoin, nameField, condicion, "entidad no encontrada en el metamodelo", null);
                 }
                 metaField = o.getAttribute(nameField);
-                path = join.get(nameField);
-                if (metaField.getJavaType().equals(String.class) || metaField.getJavaType().equals(Character.class)) {
-                    // Respeta las banderas upper/trim de la condición. Antes SIEMPRE aplicaba upper
-                    // (ignoraba el flag) y, además, el LIKE volvía a envolver el path en upper -> doble
-                    // upper (upper(trim(upper(col)))) no-sargable. Ahora: upper sólo si upper=true,
-                    // trim sólo si trim=true. El valor (getValueLikes/normalize) ya respeta las mismas
-                    // banderas, así que la comparación queda consistente.
-                    Expression col = join.get(nameField);
+                campoBase = join.get(nameField);
+                tipo = metaField.getJavaType();
+                if (tipo.isAnnotationPresent(Entity.class)) {
+                    // Relación: se compara por el id de la entidad referida.
+                    EntityType<?> ref = getEntityManager().getMetamodel().entity(tipo);
+                    SingularAttribute<?, ?> idRef = ref.getId(ref.getIdType().getJavaType());
+                    campoBase = campoBase.get(idRef.getName());
+                    tipo = idRef.getJavaType();
+                }
+                path = campoBase;
+                if (tipo.equals(String.class) || tipo.equals(Character.class)) {
+                    // upper solo si upper=true y trim solo si trim=true; el valor se normaliza igual.
+                    Expression col = campoBase;
                     if (Boolean.TRUE.equals(condicion.getUpper())) {
                         col = builder.upper(col);
                     }
@@ -823,101 +931,77 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                     path = col;
                 }
             }
-            if (condicion == null || condicion.getComparador() == null) {
-                throw filtroInvalido(clazzNameJoin, nameField, condicion, "sin comparador", null);
+            if (!SIN_VALORES.contains(comp) && sinValores(condicion)) {
+                throw filtroInvalido(clazzNameJoin, nameField, condicion, "el comparador necesita valores", null);
             }
-            switch (condicion.getComparador().toUpperCase()) {
+            switch (comp) {
+                case "EQ":
+                case "=":
+                case "EQUAL":
+                case "ELSE":
+                    return igual(builder, path, condicion, tipo, clazzNameJoin, nameField);
                 case "NOTEQUAL":
                 case "NOT_EQUAL":
-                case "NE":
-                    List<Object> l = condicion.getValuesCast(metaField.getJavaType());
-                    if (l.size() > 1) {
-                        return builder.notEqual(path, l);
-                    } else {
-                        return builder.notEqual(path, l.get(0));
-                    }
+                case "NE": {
+                    List<Object> l = valores(condicion, tipo, clazzNameJoin, nameField);
+                    return l.size() > 1 ? builder.not(path.in(l)) : builder.notEqual(path, l.get(0));
+                }
                 case "IN":
-                    return join.get(nameField).in(condicion.getValuesCast(metaField.getJavaType()));
+                    return campoBase.in(valores(condicion, tipo, clazzNameJoin, nameField));
                 case "NOTIN":
                 case "NOT_IN":
-                    return join.get(nameField).in(condicion.getValuesCast(metaField.getJavaType())).not();
+                    return campoBase.in(valores(condicion, tipo, clazzNameJoin, nameField)).not();
                 case "NOTLIKE":
                 case "NOT_LIKE":
                 case "NOTCONTAINS":
                 case "NOT_CONTAINS":
-                    return getPredicatelLike(idTrans, builder, nameField, join, condicion, from, path, 1, true, condicionPrin);
+                    return getPredicatelLike(idTrans, builder, nameField, join, condicion, from, path, 3, true, condicionPrin);
                 case "LIKE":
-                case "CONTAINS":
-                    return builder.like(path, condicion.getValueLikes());
+                case "CONTAINS": {
+                    List<String> patrones = condicion.getValuesLikes();
+                    if (patrones.isEmpty()) {
+                        throw filtroInvalido(clazzNameJoin, nameField, condicion, "el comparador necesita valores", null);
+                    }
+                    if (patrones.size() == 1) {
+                        return builder.like(path, patrones.get(0));
+                    }
+                    List<Predicate> likes = new ArrayList<>(patrones.size());
+                    for (String p : patrones) {
+                        likes.add(builder.like(path, p));
+                    }
+                    return builder.or(likes.toArray(new Predicate[0]));
+                }
                 case "STARTSWITH":
                 case "STARTS_WITH":
-                    if (metaField.getJavaType() == String.class) {
-                        boolean negado = false;
-                        if (condicionPrin != null && condicionPrin.getComparador() != null) {
-                            if ("NOTLIKE".equalsIgnoreCase(condicionPrin.getComparador()) || "NOTCONTAINS".equalsIgnoreCase(condicionPrin.getComparador())) {
-                                negado = true;
-                            }
-                        }
-                        return getPredicatelLike(idTrans, builder, nameField, join, condicion, from, path, 1, negado, condicionPrin);
+                    if (tipo == String.class) {
+                        return getPredicatelLike(idTrans, builder, nameField, join, condicion, from, path, 1, esNegado(condicionPrin), condicionPrin);
                     } else {
-                        Object v = condicion.getValuesCast(metaField.getJavaType()).get(0);
-                        if (metaField.getJavaType().equals(Date.class)) {
-                            Date date = null;
-                            if (v instanceof Date) {
-                                date = (Date) v;
-                            } else {
-                                date = new SimpleDateFormat("yyyy-MM-dd").parse(v.toString());
-                            }
-                            SimpleDateFormat df = new SimpleDateFormat("yyyy-MM-dd");
-                            date = df.parse(df.format(date));
-                            Calendar cal = Calendar.getInstance();
-                            cal.setTime(date);
-                            cal.add(Calendar.DAY_OF_MONTH, 1);
-                            cal.add(Calendar.SECOND, -1);
-                            return builder.between(path, date, cal.getTime());
-                        } else {
-                            return builder.equal(path, v);
+                        Object v = valores(condicion, tipo, clazzNameJoin, nameField).get(0);
+                        if (Date.class.equals(tipo)) {
+                            return diaCompleto(builder, path, (Date) v);
                         }
-
+                        return builder.equal(path, v);
                     }
                 case "ENDSWITH":
                 case "ENDS_WITH":
-                    boolean negado1 = false;
-                    if (condicionPrin != null && condicionPrin.getComparador() != null) {
-                        if ("NOTLIKE".equalsIgnoreCase(condicionPrin.getComparador()) || "NOTCONTAINS".equalsIgnoreCase(condicionPrin.getComparador())) {
-                            negado1 = true;
-                        }
-                    }
-                    return getPredicatelLike(idTrans, builder, nameField, join, condicion, from, path, 2, negado1, condicionPrin);
+                    return getPredicatelLike(idTrans, builder, nameField, join, condicion, from, path, 2, esNegado(condicionPrin), condicionPrin);
                 case "LT":
                 case "<":
-                    Object value = condicion.getValuesCast(metaField.getJavaType()).get(0);
-                    if (value instanceof Comparable) {
-                        return builder.lessThan(path, (Comparable) value);
-                    }
+                    return builder.lessThan(path, comparable(condicion, tipo, clazzNameJoin, nameField, 0));
                 case "LTE":
                 case "LE":
                 case "<=":
-                    Object value1 = condicion.getValuesCast(metaField.getJavaType()).get(0);
-                    if (value1 instanceof Comparable) {
-                        return builder.lessThanOrEqualTo(path, (Comparable) value1);
-                    }
+                    return builder.lessThanOrEqualTo(path, comparable(condicion, tipo, clazzNameJoin, nameField, 0));
                 case "GT":
                 case ">":
-                    Object value2 = condicion.getValuesCast(metaField.getJavaType()).get(0);
-                    if (value2 instanceof Comparable) {
-                        return builder.greaterThan(path, (Comparable) value2);
-                    }
+                    return builder.greaterThan(path, comparable(condicion, tipo, clazzNameJoin, nameField, 0));
                 case "GTE":
                 case "GE":
                 case ">=":
-                    Object value3 = condicion.getValuesCast(metaField.getJavaType()).get(0);
-                    if (value3 instanceof Comparable) {
-                        return builder.greaterThanOrEqualTo(path, (Comparable) value3);
-                    }
+                    return builder.greaterThanOrEqualTo(path, comparable(condicion, tipo, clazzNameJoin, nameField, 0));
                 case "BETWEEN":
-                    List<Object> valuesCast = condicion.getValuesCast(metaField.getJavaType());
-                    return builder.between(path, (Comparable) valuesCast.get(0), (Comparable) valuesCast.get(1));
+                    return builder.between(path, comparable(condicion, tipo, clazzNameJoin, nameField, 0),
+                            comparable(condicion, tipo, clazzNameJoin, nameField, 1));
                 case "ISNULL":
                 case "IS_NULL":
                     return builder.isNull(path);
@@ -931,65 +1015,11 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                 case "IS_NOT_EMPTY":
                     return builder.isNotEmpty(path);
                 case "CASE":
-                    List<Predicate> conds = new ArrayList<>(condicion.getValues().size());
-                    List<Predicate> condElse = new ArrayList<>(condicion.getValues().size());
-                    List<Object> values = condicion.getValues();
-                    Object v2 = values.get(0);
-                    values = values.subList(1, values.size());
-                    for (Object cd : values) {
-                        BusquedaModel.WhereCondition v = null;
-                        if (cd instanceof Map) {
-                            Map cdv = (Map) cd;
-                            nameField = (String) cdv.keySet().stream().findFirst().get();
-                            v = (BusquedaModel.WhereCondition) Utilities.toObjectFromJson(Utilities.toJson(cdv.values().stream().findFirst().get()), BusquedaModel.WhereCondition.class);
-                        } else if (cd instanceof BusquedaModel.WhereCondition) {
-                            v = (BusquedaModel.WhereCondition) cd;
-                        }
-                        LOGGER.log(Level.INFO, "Verificando valores " + cd + " where cond " + v);
-                        Predicate field = null;
-                        if (v.getComparador() == null && cd.toString().startsWith("{") && cd.toString().endsWith("{")) {
-                            analizarOrPred(idTrans, builder, from, conds, cd, condicion, null);
-                        } else if (v.getComparador() != null) {
-                            field = this.getPredicateField(idTrans, builder, nameField, join, v, from, condicion);
-                        }
-                        if (field != null) {
-                            if ("ELSE".equalsIgnoreCase(v.getComparador())) {
-                                condElse.add(field);
-                            } else {
-                                conds.add(field);
-                            }
-                        }
-                    }
-                    Expression vv = null;
-                    if (v2 != null) {
-                        try {
-                            if (v2 instanceof Map) {
-                                Map cdv = (Map) v2;
-                                nameField = (String) cdv.keySet().stream().findFirst().get();
-                                v2 = Utilities.toObjectFromJson(Utilities.toJson(cdv.values().stream().findFirst().get()), BusquedaModel.WhereCondition.class);
-                            }
-                        } catch (Exception e) {
-                            LOGGER.log(Level.INFO, "No es js " + e.getMessage());
-                            v2 = new BusquedaModel.WhereCondition(null, null);
-                        }
-                        if (v2 instanceof BusquedaModel.WhereCondition) {
-                            vv = this.getPredicateField(idTrans, builder, nameField, join, (BusquedaModel.WhereCondition) v2, from, condicion);
-                        } else {
-                            vv = builder.literal(v2);
-                        }
-                    }
-                    Predicate[] result = new Predicate[conds.size()];
-                    LOGGER.log(Level.INFO, "Generando case " + conds.size() + " then value " + v2 + " Else " + condElse.size());
-                    CriteriaBuilder.Case<Object> when = builder.selectCase().when(builder.and(conds.toArray(result)), vv);
-                    if (condElse != null && condElse.size() > 0) {
-                        when.otherwise(condElse);
-                    }
-                    return builder.isTrue(when.as(Boolean.class));
-                case "OR":
-                    LOGGER.log(Level.FINE, "Ingreso al OR values " + condicion.getValues());
+                    return predicadoCase(idTrans, builder, nameField, join, condicion, from);
+                case "OR": {
                     List<Predicate> ors = new ArrayList<>(condicion.getValues().size());
                     for (Object cd : condicion.getValues()) {
-                        BusquedaModel.WhereCondition v = condicionAnidada(cd);
+                        BusquedaModel.WhereCondition v = condicionAnidada(clazzNameJoin, nameField, cd);
                         if (v == null) {
                             analizarOrPred(idTrans, builder, from, ors, cd, condicion, nameField);
                         } else {
@@ -997,171 +1027,316 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                         }
                     }
                     return builder.or(ors.toArray(new Predicate[]{}));
-                case "AND":
-                    if (Utilities.isNotEmpty(condicion.getValues())) {
-                        List<Predicate> ands = new ArrayList<>(condicion.getValues().size());
-                        for (Object cd : condicion.getValues()) {
-                            BusquedaModel.WhereCondition v = condicionAnidada(cd);
-                            if (v == null) {
-                                analizarOrPred(idTrans, builder, from, ands, cd, condicion, null);
-                            } else {
-                                ands.add(this.getPredicateField(idTrans, builder, nameField, join, v, from, condicion));
-                            }
+                }
+                case "AND": {
+                    List<Predicate> ands = new ArrayList<>(condicion.getValues().size());
+                    for (Object cd : condicion.getValues()) {
+                        BusquedaModel.WhereCondition v = condicionAnidada(clazzNameJoin, nameField, cd);
+                        if (v == null) {
+                            analizarOrPred(idTrans, builder, from, ands, cd, condicion, null);
+                        } else {
+                            ands.add(this.getPredicateField(idTrans, builder, nameField, join, v, from, condicion));
                         }
-                        return builder.and(ands.toArray(new Predicate[]{}));
                     }
+                    return builder.and(ands.toArray(new Predicate[]{}));
+                }
                 default:
-                    Object v = null;
-                    if (metaField.getJavaType().equals(String.class) || metaField.getJavaType().equals(Character.class)) {
-                        if (condicion.getValuesCast(metaField.getJavaType()).size() > 0) {
-                            v = condicion.getValuesCast(metaField.getJavaType()).get(0);
-                        } else {
-                            v = "";
-                        }
-                    } else {
-                        v = condicion.getValuesCast(metaField.getJavaType()).get(0);
-                    }
-                    if (metaField.getJavaType().equals(Date.class)) {
-                        Date date = null;
-                        if (v instanceof Date) {
-                            date = (Date) v;
-                        } else {
-                            date = new SimpleDateFormat("yyyy-MM-dd").parse(v.toString());
-                        }
-                        SimpleDateFormat df = new SimpleDateFormat("yyyy-MM-dd");
-                        date = df.parse(df.format(date));
-                        Calendar cal = Calendar.getInstance();
-                        cal.setTime(date);
-                        cal.add(Calendar.DAY_OF_MONTH, 1);
-                        cal.add(Calendar.SECOND, -1);
-                        return builder.between(path, date, cal.getTime());
-                    } else {
-                        if (v != null) {
-                            return builder.equal(path, v);
-                        }
-                    }
+                    throw filtroInvalido(clazzNameJoin, nameField, condicion, "comparador desconocido", null);
             }
         } catch (FiltroInvalidoException e) {
             throw e;
         } catch (Exception e) {
-            throw filtroInvalido(clazzNameJoin, nameField, condicion, e.getMessage(), e);
+            throw filtroInvalido(clazzNameJoin, nameField, condicion, motivoSeguro(e), e);
+        }
+    }
+
+    /** Igualdad; en un Date compara el día completo. */
+    private Predicate igual(CriteriaBuilder builder, Expression path, BusquedaModel.WhereCondition condicion, Class<?> tipo,
+                            String entidad, String campo) {
+        Object v = valores(condicion, tipo, entidad, campo).get(0);
+        if (Date.class.equals(tipo)) {
+            return diaCompleto(builder, path, (Date) v);
+        }
+        return builder.equal(path, v);
+    }
+
+    /** Entre el inicio y el último segundo del día de la fecha. */
+    private Predicate diaCompleto(CriteriaBuilder builder, Expression path, Date fecha) {
+        try {
+            SimpleDateFormat df = new SimpleDateFormat("yyyy-MM-dd");
+            Date date = df.parse(df.format(fecha));
+            Calendar cal = Calendar.getInstance();
+            cal.setTime(date);
+            cal.add(Calendar.DAY_OF_MONTH, 1);
+            cal.add(Calendar.SECOND, -1);
+            return builder.between(path, date, cal.getTime());
+        } catch (java.text.ParseException e) {
+            throw new ValorNoConvertibleException("valor no convertible a Date");
+        }
+    }
+
+    /** true si no hay valores o todos son null. */
+    private static boolean sinValores(BusquedaModel.WhereCondition c) {
+        if (c.getValues() == null || c.getValues().isEmpty()) {
+            return true;
+        }
+        for (Object v : c.getValues()) {
+            if (v != null) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Valores convertidos al tipo del campo; vacíos (todos null) responden 409. */
+    private List<Object> valores(BusquedaModel.WhereCondition c, Class<?> tipo, String entidad, String campo) {
+        if (tipo == null) {
+            throw filtroInvalido(entidad, campo, c, "comparador no valido sin campo", null);
+        }
+        List<Object> l = c.getValuesCast(tipo);
+        if (l.isEmpty()) {
+            throw filtroInvalido(entidad, campo, c, "el comparador necesita valores", null);
+        }
+        return l;
+    }
+
+    /** Valor i convertido y comparable; si falta o no se puede comparar, 409. */
+    private Comparable comparable(BusquedaModel.WhereCondition c, Class<?> tipo, String entidad, String campo, int i) {
+        List<Object> l = valores(c, tipo, entidad, campo);
+        if (l.size() <= i) {
+            throw filtroInvalido(entidad, campo, c, "faltan valores para el comparador", null);
+        }
+        if (!(l.get(i) instanceof Comparable)) {
+            throw filtroInvalido(entidad, campo, c, "valor no comparable", null);
+        }
+        return (Comparable) l.get(i);
+    }
+
+    private static boolean esNegado(BusquedaModel.WhereCondition condicionPrin) {
+        if (condicionPrin == null || condicionPrin.getComparador() == null) {
+            return false;
+        }
+        String c = condicionPrin.getComparador().trim().toUpperCase(Locale.ROOT);
+        return c.equals("NOTLIKE") || c.equals("NOT_LIKE") || c.equals("NOTCONTAINS") || c.equals("NOT_CONTAINS");
+    }
+
+    /** CASE: el primer valor es el resultado del WHEN y el resto las condiciones (ELSE aparte). */
+    private Predicate predicadoCase(Long idTrans, CriteriaBuilder builder, String nameField, From join,
+                                    BusquedaModel.WhereCondition condicion, Root from) {
+        String entidad = join.getJavaType().getSimpleName();
+        List<Predicate> conds = new ArrayList<>(condicion.getValues().size());
+        List<Predicate> condElse = new ArrayList<>(condicion.getValues().size());
+        List<Object> values = condicion.getValues();
+        Object v2 = values.get(0);
+        for (Object cd : values.subList(1, values.size())) {
+            String campo = nameField;
+            BusquedaModel.WhereCondition v;
+            if (cd instanceof Map) {
+                Map<?, ?> cdv = (Map<?, ?>) cd;
+                if (cdv.isEmpty()) {
+                    throw filtroInvalido(entidad, nameField, condicion, "CASE con condicion vacia", null);
+                }
+                Map.Entry<?, ?> primero = cdv.entrySet().iterator().next();
+                campo = String.valueOf(primero.getKey());
+                v = condicionAnidada(entidad, campo, primero.getValue());
+            } else {
+                v = condicionAnidada(entidad, campo, cd);
+            }
+            if (v == null) {
+                throw filtroInvalido(entidad, campo, condicion, "CASE con condicion no reconocida", null);
+            }
+            Predicate field = this.getPredicateField(idTrans, builder, campo, join, v, from, condicion);
+            if ("ELSE".equalsIgnoreCase(v.getComparador())) {
+                condElse.add(field);
+            } else {
+                conds.add(field);
+            }
+        }
+        Expression vv = null;
+        if (v2 != null) {
+            String campo = nameField;
+            Object resultado = v2;
+            if (v2 instanceof Map && !((Map<?, ?>) v2).isEmpty()) {
+                Map.Entry<?, ?> primero = ((Map<?, ?>) v2).entrySet().iterator().next();
+                campo = String.valueOf(primero.getKey());
+                resultado = condicionAnidada(entidad, campo, primero.getValue());
+            }
+            if (resultado instanceof BusquedaModel.WhereCondition) {
+                vv = this.getPredicateField(idTrans, builder, campo, join, (BusquedaModel.WhereCondition) resultado, from, condicion);
+            } else {
+                vv = builder.literal(resultado);
+            }
+        }
+        LOGGER.log(Level.FINE, "Generando case con " + conds.size() + " condiciones y " + condElse.size() + " else");
+        CriteriaBuilder.Case<Object> when = builder.selectCase().when(builder.and(conds.toArray(new Predicate[0])), vv);
+        if (!condElse.isEmpty()) {
+            when.otherwise(condElse);
+        }
+        return builder.isTrue(when.as(Boolean.class));
+    }
+
+    /** Entidad que no está en el modelo JPA: se registra en WARNING y se responde como filtro inválido. */
+    private FiltroInvalidoException entidadNoEncontrada(String entidad) {
+        String mensaje = limpiar("Entidad no encontrada: " + entidad);
+        LOGGER.log(Level.WARNING, mensaje);
+        return new FiltroInvalidoException(mensaje, null);
+    }
+
+    /**
+     * Arma la excepción de un filtro que no se pudo construir y la registra en WARNING con
+     * entidad, campo y comparador, sin los valores. El stacktrace lo registra quien responda.
+     */
+    private FiltroInvalidoException filtroInvalido(String entidad, String campo, BusquedaModel.WhereCondition condicion,
+                                                   String motivo, Throwable causa) {
+        String comparador = condicion == null || condicion.getComparador() == null ? null : condicion.getComparador();
+        if (comparador != null && comparador.length() > 30) {
+            comparador = comparador.substring(0, 30);
+        }
+        String c = campo == null ? "" : (campo.length() > 100 ? campo.substring(0, 100) : campo);
+        String mensaje = limpiar("Filtro invalido en " + entidad + "." + c
+                                 + (comparador == null ? "" : " (" + comparador + ")") + ": " + motivo);
+        LOGGER.log(Level.WARNING, mensaje);
+        return new FiltroInvalidoException(mensaje, causa);
+    }
+
+    /**
+     * LIKE por modo (1 empieza, 2 termina, 3 contiene), negado o no. Con varios valores, el
+     * positivo vale si casa cualquiera (OR) y el negado si no casa ninguno (AND).
+     */
+    private Predicate getPredicatelLike(Long idTrans, CriteriaBuilder builder, String nameField, From join, BusquedaModel.WhereCondition condicion, Root from, Expression path, int i, boolean negado, BusquedaModel.WhereCondition condicionPrin) {
+        String entidad = join.getJavaType().getSimpleName();
+        List<Object> valores = new ArrayList<>();
+        for (Object v : condicion.getValues()) {
+            if (v != null) {
+                valores.add(v);
+            }
+        }
+        if (valores.isEmpty()) {
+            throw filtroInvalido(entidad, nameField, condicion, "el comparador necesita valores", null);
+        }
+        List<Predicate> pred = new ArrayList<>(valores.size());
+        for (Object ob : valores) {
+            Object m = comoMapa(entidad, nameField, ob);
+            if (m != null) {
+                BusquedaModel.WhereCondition anidada = condicionDeMapa(entidad, nameField, (Map<?, ?>) m);
+                if (anidada == null) {
+                    throw filtroInvalido(entidad, nameField, condicion, "condicion no reconocida", null);
+                }
+                pred.add(valores.size() == 1
+                        ? getPredicatelLike(idTrans, builder, nameField, join, anidada, from, path, i, negado, condicion)
+                        : this.getPredicateField(idTrans, builder, nameField, join, anidada, from, condicionPrin));
+                continue;
+            }
+            // upper del valor sólo si la condición lo pide (consistente con el path).
+            String s = Boolean.TRUE.equals(condicion.getUpper()) ? ob.toString().toUpperCase() : ob.toString();
+            String patron;
+            if (i == 1) {
+                patron = s.endsWith("%") ? s : s.concat("%");
+            } else if (i == 2) {
+                patron = s.startsWith("%") ? s : "%".concat(s);
+            } else {
+                patron = s.contains("%") ? s : "%".concat(s).concat("%");
+            }
+            pred.add(negado ? builder.notLike(path, patron) : builder.like(path, patron));
+        }
+        if (pred.size() == 1) {
+            return pred.get(0);
+        }
+        return negado ? builder.and(pred.toArray(new Predicate[0])) : builder.or(pred.toArray(new Predicate[0]));
+    }
+
+    /** Mapa de un valor: el propio Map, o el texto "{...}" leído como JSON (409 si no se puede). Null si no es ninguno. */
+    private Object comoMapa(String entidad, String campo, Object v) {
+        if (v instanceof Map) {
+            return v;
+        }
+        if (v instanceof String) {
+            String s = ((String) v).trim();
+            if (s.startsWith("{") && s.endsWith("}")) {
+                try {
+                    return Utilities.leerJson(s, HashMap.class, true);
+                } catch (IllegalArgumentException e) {
+                    throw filtroInvalido(entidad, campo, null, e.getMessage(), null);
+                }
+            }
         }
         return null;
     }
 
     /**
-     * Arma la excepción de un filtro que no se pudo construir y la registra en WARNING con
-     * entidad, campo y valor. El stacktrace no se registra aquí: lo registra quien responda el error.
+     * Condición escrita como mapa. Null si no tiene comparador ni values (es un mapa de campos);
+     * 409 si mezcla claves desconocidas o no se puede leer.
      */
-    /** Entidad que no está en el modelo JPA: se registra en WARNING y se responde como filtro inválido. */
-    private FiltroInvalidoException entidadNoEncontrada(String entidad) {
-        String mensaje = ("Entidad no encontrada: " + entidad).replaceAll("[\r\n]+", " ");
-        LOGGER.log(Level.WARNING, mensaje);
-        return new FiltroInvalidoException(mensaje, null);
-    }
-
-    private FiltroInvalidoException filtroInvalido(String entidad, String campo, BusquedaModel.WhereCondition condicion,
-                                                   String motivo, Throwable causa) {
-        String mensaje = ("Filtro invalido en " + entidad + "." + campo
-                          + (condicion == null ? "" : " (" + condicion.getComparador() + " " + condicion.getValues() + ")")
-                          + ": " + motivo).replaceAll("[\\r\\n]+", " ");
-        LOGGER.log(Level.WARNING, mensaje);
-        return new FiltroInvalidoException(mensaje, causa);
-    }
-
-    private Predicate getPredicatelLike(Long idTrans, CriteriaBuilder builder, String nameField, From join, BusquedaModel.WhereCondition condicion, Root from, Expression path, int i, boolean negado, BusquedaModel.WhereCondition condicionPrin) {
-        if (condicion.getValues() != null && condicion.getValues().size() > 1) {
-            List<Predicate> pred = new ArrayList<>(condicion.getValues().size());
-            for (Object ob : condicion.getValues()) {
-                if (ob instanceof Map) {
-                    pred.add(this.getPredicateField(idTrans, builder, nameField, join, (BusquedaModel.WhereCondition) Utilities.toObjectFromJson(Utilities.toJson(ob), BusquedaModel.WhereCondition.class), from, condicionPrin));
-                } else {
-                    // upper del valor sólo si la condición lo pide (consistente con el path).
-                    String s = Boolean.TRUE.equals(condicion.getUpper()) ? ob.toString().toUpperCase() : ob.toString();
-                    String patron;
-                    if (i == 1) {
-                        patron = s.endsWith("%") ? s : s.concat("%");
-                    } else if (i == 2) {
-                        patron = s.startsWith("%") ? s : "%".concat(s);
-                    } else {
-                        patron = s.contains("%") ? s : "%".concat(s).concat("%");
-                    }
-                    pred.add(negado ? builder.notLike(path, patron) : builder.like(path, patron));
-                }
+    private BusquedaModel.WhereCondition condicionDeMapa(String entidad, String campo, Map<?, ?> m) {
+        if (!(m.containsKey("comparador") || m.containsKey("values"))) {
+            return null;
+        }
+        List<String> extra = new ArrayList<>();
+        for (Object k : m.keySet()) {
+            if (!BusquedaModel.WhereCondition.CLAVES.contains(String.valueOf(k))) {
+                String nombre = String.valueOf(k).replaceAll("[^A-Za-z0-9_]", "");
+                extra.add(nombre.length() > 30 ? nombre.substring(0, 30) : nombre);
             }
-            LOGGER.log(Level.INFO, "negado " + negado + " pred " + pred.size());
-            if (condicionPrin != null && "OR".equalsIgnoreCase(condicionPrin.getComparador())) {
-                return builder.or(pred.toArray(new Predicate[pred.size()]));
-            } else {
-                return builder.and(pred.toArray(new Predicate[pred.size()]));
+        }
+        if (!extra.isEmpty()) {
+            throw filtroInvalido(entidad, campo, null, "claves desconocidas en la condicion: "
+                                                        + extra.subList(0, Math.min(3, extra.size())), null);
+        }
+        String json = Utilities.toJson(m);
+        try {
+            BusquedaModel.WhereCondition wc = json == null ? null
+                    : (BusquedaModel.WhereCondition) Utilities.leerJson(json, BusquedaModel.WhereCondition.class, true);
+            if (wc == null) {
+                throw filtroInvalido(entidad, campo, null, "condicion no legible", null);
             }
-        } else {
-            Object vd = condicion.getValues().get(0);
-            if (vd instanceof Map) {
-                return getPredicatelLike(idTrans, builder, nameField, join, (BusquedaModel.WhereCondition) Utilities.toObjectFromJson(Utilities.toJson(vd), BusquedaModel.WhereCondition.class), from, path, i, negado, condicion);
-            } else {
-                String v = condicion.getValues().get(0).toString();
-                if (Boolean.TRUE.equals(condicion.getUpper())) {
-                    v = v.toUpperCase();
-                }
-                if (!negado) {
-                    if (i == 1) {
-                        return builder.like(path, (v.endsWith("%") ? v : v.concat("%")));
-                    } else if (i == 2) {
-                        return builder.like(path, (v.startsWith("%") ? v : "%".concat(v)));
-                    } else {
-                        return builder.like(path, (v.contains("%") ? v : "%".concat(v).concat("%")));
-                    }
-                } else {
-                    if (i == 1) {
-                        return builder.notLike(path, (v.endsWith("%") ? v : v.concat("%")));
-                    } else if (i == 2) {
-                        return builder.notLike(path, (v.startsWith("%") ? v : "%".concat(v)));
-                    } else {
-                        return builder.notLike(path, (v.contains("%") ? v : "%".concat(v).concat("%")));
-                    }
-                }
-            }
+            return wc;
+        } catch (IllegalArgumentException e) {
+            throw filtroInvalido(entidad, campo, null, e.getMessage(), null);
         }
     }
 
     /**
-     * Convierte un elemento de OR/AND en condición sobre el mismo campo: WhereCondition, mapa o JSON
-     * con comparador/values, o un valor suelto (EQ). Devuelve null si es un mapa de campos.
+     * Convierte un filtro o un elemento de OR/AND en condición sobre el mismo campo:
+     * WhereCondition, mapa o JSON con comparador/values, lista (IN exacto, sin upper ni trim) o
+     * un valor suelto (EQ). Devuelve null si es un mapa de campos.
      */
-    private BusquedaModel.WhereCondition condicionAnidada(Object cd) {
+    private BusquedaModel.WhereCondition condicionAnidada(String entidad, String campo, Object cd) {
         if (cd instanceof BusquedaModel.WhereCondition) {
             return (BusquedaModel.WhereCondition) cd;
         }
-        Object m = (cd instanceof String && cd.toString().trim().startsWith("{"))
-                ? Utilities.toObjectFromJson(cd, HashMap.class) : cd;
-        if (m instanceof Map) {
-            Map<?, ?> map = (Map<?, ?>) m;
-            if (map.containsKey("comparador") || map.containsKey("values")) {
-                return (BusquedaModel.WhereCondition) Utilities.toObjectFromJson(Utilities.toJson(map), BusquedaModel.WhereCondition.class);
-            }
-            return null;
+        if (cd == null) {
+            throw filtroInvalido(entidad, campo, null, "filtro sin valor", null);
         }
-        return new BusquedaModel.WhereCondition(Arrays.asList(cd));
+        if (cd instanceof Collection) {
+            BusquedaModel.WhereCondition in = new BusquedaModel.WhereCondition("IN", new ArrayList<>((Collection<?>) cd));
+            in.setUpper(false);
+            in.setTrim(false);
+            return in;
+        }
+        Object m = comoMapa(entidad, campo, cd);
+        if (m != null) {
+            return condicionDeMapa(entidad, campo, (Map<?, ?>) m);
+        }
+        return new BusquedaModel.WhereCondition(new ArrayList<>(Collections.singletonList(cd)));
     }
 
     /** Mapa de campos dentro de OR/AND ({"campo": condición o valor}): une sus predicados con OR. */
     private void analizarOrPred(Long idTrans, CriteriaBuilder builder, Root from, List<Predicate> ors, Object cd, org.angbyte.model.BusquedaModel.WhereCondition condicion, String nameField) {
-        if (cd == null) {
-            return;
+        String entidad = from.getJavaType().getSimpleName();
+        Object m = comoMapa(entidad, nameField, cd);
+        if (!(m instanceof Map) || ((Map<?, ?>) m).isEmpty()) {
+            throw filtroInvalido(entidad, nameField, condicion, "valor no reconocido en OR/AND", null);
         }
-        Map<String, Object> campos = (cd instanceof Map)
-                ? (Map<String, Object>) cd : (Map<String, Object>) Utilities.toObjectFromJson(cd, HashMap.class);
+        Map<?, ?> campos = (Map<?, ?>) m;
         List<Predicate> orss = new ArrayList<>(campos.size());
-        for (Map.Entry<String, Object> entry : campos.entrySet()) {
-            String campo = entry.getKey();
-            BusquedaModel.WhereCondition wc = condicionAnidada(entry.getValue());
+        for (Map.Entry<?, ?> entry : campos.entrySet()) {
+            String campo = String.valueOf(entry.getKey());
+            BusquedaModel.WhereCondition wc = condicionAnidada(entidad, campo, entry.getValue());
             if (wc == null) {
-                throw filtroInvalido(from.getJavaType().getSimpleName(), campo, null, "valor no reconocido " + entry.getValue(), null);
+                throw filtroInvalido(entidad, campo, null, "valor no reconocido", null);
             }
             From join = this.createJoin(idTrans, campo, from);
-            orss.add(this.getPredicateField(idTrans, builder, Utilities.getUltimaPosicion(campo, "\\."),
-                    join != null ? join : from, wc, from, condicion));
+            orss.add(this.getPredicateField(idTrans, builder, Utilities.getUltimaPosicion(campo, "\\."), join, wc, from, condicion));
         }
         ors.add(builder.or(orss.toArray(new Predicate[]{})));
     }
@@ -1186,8 +1361,8 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
      * @return The Class object for the entity, or null if not found
      */
     public Class<?> getEntityClass(String entityName) {
+        Long transsaction = getIdTrans();
         try {
-            Long transsaction = getIdTrans();
             EntityType entityType = getEntityTypeFromCache(entityName, transsaction);
 
             if (entityType == null) {
@@ -1199,6 +1374,8 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
         } catch (Exception e) {
             LOGGER.log(Level.SEVERE, "Error retrieving entity class for " + entityName, e);
             return null;
+        } finally {
+            removeTranssaction(transsaction);
         }
     }
 
@@ -1212,25 +1389,57 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
 
     }
 
+    /**
+     * Máximo de la primera columna de {@code columns} con los mismos filtros; 0 si no hay filas.
+     * Solo columnas enteras (el resultado es Long); sin columns u otra columna responde 409.
+     */
     @Override
     public Long max(BusquedaModel data) {
-        return 0L;
+        Long idTrans = getIdTrans();
+        String entidad = data == null ? null : data.getEntity();
+        try {
+            EntityType<?> o = entidadRaiz(entidad, idTrans);
+            if (data.getColumns() == null || data.getColumns().isEmpty()) {
+                throw filtroInvalido(entidad, "columns", null, "max necesita la columna en columns", null);
+            }
+            Class<?> domainClass = o.getJavaType();
+            updateJoinMappings(idTrans, domainClass);
+            CriteriaBuilder builder = getEntityManager().getCriteriaBuilder();
+            CriteriaQuery<Number> query = builder.createQuery(Number.class);
+            Root from = query.from(domainClass);
+            String col = data.getColumns().get(0);
+            Path campo = resolverRuta(idTrans, col, from);
+            if (!ENTEROS.contains(campo.getJavaType())) {
+                throw filtroInvalido(entidad, col, null, "max solo admite columnas enteras", null);
+            }
+            query.select(builder.max(campo));
+            processWhere(idTrans, builder, from, data.getFilters(), query);
+            TypedQuery<Number> tq = getEntityManager().createQuery(query);
+            aplicarTimeout(tq);
+            Number n = tq.getSingleResult();
+            return n == null ? 0L : n.longValue();
+        } catch (StackOverflowError e) {
+            throw demasiadoAnidada(entidad);
+        } finally {
+            removeTranssaction(idTrans);
+        }
     }
 
     /**
-     * Implementación para la busqueda dinamica
+     * Implementación para la busqueda dinamica. Un error sube (la capa REST responde 409);
+     * sin resultados devuelve una lista vacía.
      *
      * @param searchCriteria Modelo con los datos para la busqueda
      * @param <T>            Cualquier tipo de dato
      */
     public <T> Optional<List<T>> findAllDynamic(BusquedaModel searchCriteria) {
+        Long transactionId = getIdTrans();
+        String entityName = searchCriteria == null ? null : searchCriteria.getEntity();
         try {
-            String entityName = searchCriteria.getEntity();
-            Long transactionId = getIdTrans();
+            EntityType<?> entityType = entidadRaiz(entityName, transactionId);
+            validarPaginacion(searchCriteria);
             boolean isMultiColumnQuery = isMultiColumnQuery(searchCriteria);
-
-            EntityType<?> entityType = getEntityTypeFromCache(entityName, transactionId);
-            Class<?> domainClass = getDomainClass(entityType, entityName, searchCriteria);
+            Class<?> domainClass = entityType.getJavaType();
 
             updateJoinMappings(transactionId, domainClass);
 
@@ -1240,41 +1449,13 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
 
             buildQuery(transactionId, searchCriteria, builder, query, root);
 
-            removeTranssaction(transactionId);
-
+            // getList ya aplica el mapper de resolverDto
             List resultList = getList(searchCriteria, isMultiColumnQuery, query);
-            if (Boolean.TRUE.equals(searchCriteria.getResolverDto()) && applicationContext != null) {
-                // Mappers @Mapper registrados como beans de Spring
-                String classMapper = searchCriteria.getEntity() + "Mapper";
-                for (Object instance : applicationContext.getBeansWithAnnotation(Mapper.class).values()) {
-                    Class<?> aClass = instance.getClass();
-                    if (aClass.getName().contains("$$")) {
-                        aClass = aClass.getSuperclass();
-                    }
-                    if (aClass.getSimpleName().startsWith(classMapper)) {
-                        Method[] method = aClass.getMethods();
-                        for (Method m : method) {
-                            Class<?>[] types = m.getParameterTypes();
-                            if ("toDto".equals(m.getName()) && types.length > 0 && types[0].equals(List.class)) {
-                                LOGGER.log(Level.FINE, aClass.getSimpleName() + " Encontrado " + m + " Lista toDto: " + (resultList == null ? "0" : resultList.size()));
-                                List rsdto = (List) m.invoke(instance, resultList);
-                                return Optional.ofNullable(rsdto);
-                            }
-                        }
-                    }
-                }
-            }
             return Optional.ofNullable(resultList);
-        } catch (Exception e) {
-            // NO se devuelve Optional.empty() ante un fallo: un timeout o un SQL invalido
-            // acabarian viajando al cliente como una lista VACIA, indistinguible de "no hay
-            // datos". La excepcion sube para que la capa REST responda 409 con el motivo.
-            // Optional.empty() queda reservado para lo que de verdad no tiene resultados.
-            if (e instanceof FiltroInvalidoException) {
-                throw (FiltroInvalidoException) e; // ya registrado en WARNING
-            }
-            LOGGER.log(Level.SEVERE, "Error executing dynamic query", e);
-            throw e instanceof RuntimeException ? (RuntimeException) e : new IllegalStateException(e.getMessage(), e);
+        } catch (StackOverflowError e) {
+            throw demasiadoAnidada(entityName);
+        } finally {
+            removeTranssaction(transactionId);
         }
     }
 
@@ -1284,7 +1465,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
         if (optionalObjects.isPresent()) {
             return (List<T>) optionalObjects.get();
         }
-        return null;
+        return new ArrayList<>();
     }
 
     /**
@@ -1296,53 +1477,28 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
      * @return Listado con los registro encontrado, si el un multiselect devuelve un listado Map, caso contrario el listado de la misma entidad.
      */
     public <T> List<T> findAllDinamic(BusquedaModel searchCriteria, MultiValueMap<String, String> headers) {
-        String nameClazz = searchCriteria.getEntity();
+        String nameClazz = searchCriteria == null ? null : searchCriteria.getEntity();
         long inicioMillis = System.currentTimeMillis();
+        Long idTrans = getIdTrans();
         try {
-            Long idTrans = getIdTrans();
-            EntityType o = getEntityTypeFromCache(nameClazz, idTrans);
-            Long count = 0L;
-            if (o == null) {
-                LOGGER.log(Level.INFO, "No existe objeto " + nameClazz + " con parametros " + searchCriteria);
-                return null;
-            }
-
+            EntityType o = entidadRaiz(nameClazz, idTrans);
             Class domainClass = o.getJavaType();
-            Map<String, Object> mapClazzDonm = joinMappings.get(idTrans);
-            if (mapClazzDonm == null) {
-                mapClazzDonm = new LinkedHashMap<>();
-            }
-            mapClazzDonm.put(CLASS_TRANSLATION_PREFIX + idTrans, domainClass);
-            joinMappings.put(idTrans, mapClazzDonm);
-            if (domainClass == null) {
-                LOGGER.log(Level.INFO, "No existe objeto " + nameClazz + " con parametros " + searchCriteria);
-                return null;
-            }
+            updateJoinMappings(idTrans, domainClass);
             CriteriaBuilder builder = this.getEntityManager().getCriteriaBuilder();
-            // Arranca en lista VACIA, no en null: una busqueda sin resultados es un resultado
-            // legitimo y tiene que llegar al cliente como [] con rootSize 0. Devolviendo null, el
-            // controlador responde 200 con el CUERPO VACIO, que el cliente no puede distinguir de
-            // un error -- y quien pinta una grilla se queda con el total y las filas de la
-            // busqueda anterior en pantalla.
-            List resultList = new ArrayList<>();
-            Optional<List<Object>> optionalObjects = findAllDynamic(searchCriteria);
-            if (optionalObjects.isPresent()) {
-                resultList = optionalObjects.get();
-            }
+            // Sin resultados es [] con rootSize 0, nunca null (un 200 vacío no se distingue de un error).
+            List resultList = findAllDynamic(searchCriteria).orElseGet(ArrayList::new);
             Utilities.logs(this, "Datos procesados ", resultList);
-            // Conteo (#1): se evita el COUNT cuando el resultado cabe en una sola página
-            // (vacío, página única o última página): si la página NO vino llena, el total es
-            // first + tamaño y no hace falta un COUNT extra. El COUNT completo sobre tablas
-            // grandes con filtros no-sargables es caro; sólo se ejecuta si la página vino LLENA
-            // (puede haber más filas).
+            // Conteo: si la página llegó incompleta (y no es seek ni un first pasado del final),
+            // el total es first + filas y no hace falta COUNT; si no, COUNT real (con caché).
             int firstOff = searchCriteria.getFirst() != null ? searchCriteria.getFirst() : 0;
             Integer pageSize = searchCriteria.getPageSize();
-            int pageRows = resultList != null ? resultList.size() : 0;
-            if (pageSize == null || pageSize <= 0 || pageRows < pageSize) {
+            int pageRows = resultList.size();
+            boolean seek = Boolean.TRUE.equals(searchCriteria.getSeek());
+            boolean paginaIncompleta = pageSize == null || (pageSize > 0 && pageRows < pageSize);
+            Long count;
+            if (!seek && paginaIncompleta && (pageRows > 0 || firstOff == 0)) {
                 count = (long) (firstOff + pageRows);
             } else {
-                // Página LLENA: el total real requiere COUNT. Se reutiliza el último COUNT
-                // mientras la tabla no haya cambiado (token pg_stat_user_tables, sin trigger).
                 count = cachedCount(searchCriteria, builder, domainClass, idTrans);
             }
             if (headers != null) {
@@ -1350,15 +1506,11 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
             }
             Utilities.logs(this, "Registros encontrados", count);
             revisarIndiceSiVaLenta(searchCriteria, domainClass, System.currentTimeMillis() - inicioMillis);
-            removeTranssaction(idTrans);
             return resultList;
-        } catch (FiltroInvalidoException e) {
-            throw e;
-        } catch (Exception e) {
-            LOGGER.log(Level.INFO, "Transaccion parametros " + searchCriteria);
-            LOGGER.log(Level.SEVERE, "", e);
-            headers.add("Error", e.getMessage());
-            return null;
+        } catch (StackOverflowError e) {
+            throw demasiadoAnidada(nameClazz);
+        } finally {
+            removeTranssaction(idTrans);
         }
     }
 
@@ -1447,7 +1599,6 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
     }
 
     private Long countData(BusquedaModel searchCriteria, CriteriaBuilder builder, Class domainClass, Long idTrans) {
-        Long count;
         CriteriaQuery<Long> countQuery = builder.createQuery(Long.class);
         Root from = countQuery.from(domainClass);
         removeTranssaction(idTrans);
@@ -1460,8 +1611,10 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
         if (Utilities.isNotEmpty(preds)) {
             countQuery.where(preds);
         }
-        count = this.getEntityManager().createQuery(countQuery).getSingleResult();
-        return count;
+        TypedQuery<Long> tq = this.getEntityManager().createQuery(countQuery);
+        aplicarTimeout(tq);
+        Long count = tq.getSingleResult();
+        return count == null ? 0L : count;
     }
 
     /**
@@ -1469,8 +1622,12 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
      * Reutiliza el último COUNT mientras el token de cambio (pg_stat_user_tables) no varíe.
      * Si no se puede obtener el token (no-Postgres, sin permisos, sin stats, nombre de tabla
      * ambiguo) cuenta directo sin cachear: nunca devuelve un total potencialmente obsoleto.
+     * Tampoco cachea si algún filtro usa una ruta con punto: el token no ve cambios en otras tablas.
      */
     private Long cachedCount(BusquedaModel searchCriteria, CriteriaBuilder builder, Class domainClass, Long idTrans) {
+        if (tieneRutaConPunto(searchCriteria.getFilters(), 0)) {
+            return countData(searchCriteria, builder, domainClass, idTrans);
+        }
         long token = changeToken(domainClass);
         if (token < 0) {
             return countData(searchCriteria, builder, domainClass, idTrans);
@@ -1544,14 +1701,86 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
     }
 
     /**
-     * Hash estable del conjunto de filtros (lo único que afecta al COUNT, junto con distinct).
-     * WhereCondition tiene toString/equals por contenido, así que el toString del mapa es estable.
+     * SHA-256 del texto canónico de los filtros (con comparador, upper y trim) y de distinct, lo
+     * único que afecta al COUNT. Dos filtros distintos no comparten entrada de la caché.
      */
     private String filtroHash(BusquedaModel searchCriteria) {
-        Object filters = searchCriteria.getFilters();
-        String base = (Boolean.TRUE.equals(searchCriteria.getDistinct()) ? "D:" : "N:")
-                + (filters == null ? "" : filters.toString());
-        return Integer.toHexString(base.hashCode());
+        StringBuilder sb = new StringBuilder(Boolean.TRUE.equals(searchCriteria.getDistinct()) ? "D:" : "N:");
+        canonico(searchCriteria.getFilters(), sb, 0);
+        try {
+            byte[] h = MessageDigest.getInstance("SHA-256").digest(sb.toString().getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(h.length * 2);
+            for (byte b : h) {
+                hex.append(String.format("%02x", b));
+            }
+            return hex.toString();
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 no disponible", e);
+        }
+    }
+
+    /** Texto canónico de un filtro: cada valor con su tipo y largo, para que no haya ambigüedad. */
+    private static void canonico(Object o, StringBuilder sb, int nivel) {
+        if (nivel > MAX_PROFUNDIDAD) {
+            sb.append("...");
+            return;
+        }
+        if (o == null) {
+            sb.append("null;");
+        } else if (o instanceof BusquedaModel.WhereCondition) {
+            BusquedaModel.WhereCondition wc = (BusquedaModel.WhereCondition) o;
+            sb.append("WC(").append(wc.getComparador()).append('|').append(wc.getTrim()).append('|').append(wc.getUpper()).append('|');
+            canonico(wc.getValues(), sb, nivel + 1);
+            sb.append(')');
+        } else if (o instanceof Map) {
+            sb.append('{');
+            for (Map.Entry<?, ?> e : ((Map<?, ?>) o).entrySet()) {
+                canonico(String.valueOf(e.getKey()), sb, nivel + 1);
+                sb.append('=');
+                canonico(e.getValue(), sb, nivel + 1);
+            }
+            sb.append('}');
+        } else if (o instanceof Collection) {
+            sb.append('[');
+            for (Object v : (Collection<?>) o) {
+                canonico(v, sb, nivel + 1);
+            }
+            sb.append(']');
+        } else {
+            String s = String.valueOf(o);
+            sb.append(o.getClass().getSimpleName()).append(':').append(s.length()).append(':').append(s).append(';');
+        }
+    }
+
+    /** true si algún campo de los filtros (también dentro de OR/AND) es una ruta con punto. */
+    private static boolean tieneRutaConPunto(Object o, int nivel) {
+        if (o == null) {
+            return false;
+        }
+        if (nivel > MAX_PROFUNDIDAD) {
+            return true;
+        }
+        if (o instanceof BusquedaModel.WhereCondition) {
+            return tieneRutaConPunto(((BusquedaModel.WhereCondition) o).getValues(), nivel + 1);
+        }
+        if (o instanceof Map) {
+            for (Map.Entry<?, ?> e : ((Map<?, ?>) o).entrySet()) {
+                if (String.valueOf(e.getKey()).contains(".") || tieneRutaConPunto(e.getValue(), nivel + 1)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (o instanceof Collection) {
+            for (Object v : (Collection<?>) o) {
+                if (tieneRutaConPunto(v, nivel + 1)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        // Texto JSON dentro de un valor: no se analiza, se cuenta sin caché.
+        return o instanceof String && ((String) o).trim().startsWith("{");
     }
 
     /**
@@ -1566,140 +1795,199 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
         return null;
     }
 
+    /**
+     * Guarda una entidad o un arreglo (/save/entiti): sin id hace persist, con id merge. Valida
+     * todo el arreglo antes de escribir nada; una validación incumplida devuelve estado=false con
+     * el mensaje. Un dato inválido o un error de base lanza la excepción (la capa REST responde
+     * 409) y la transacción se revierte.
+     */
     @Override
     @Transactional
     public Respuesta save(GuardarModel model) {
-        Respuesta rws = new Respuesta();
-        rws.setEstado(false);
-        String msg = "";
-        boolean array = false;
-        try {
-            if (model == null) {
-                msg += Messages.NO_DATO_ERROR_MENSAJE + "\n";
-            }
-            if (model.getEntity() == null) {
-                msg += Messages.NO_DATO_ERROR_MENSAJE + " del Objeto" + "\n";
-            }
-            if (model.getData() == null) {
-                msg += Messages.NO_DATO_ERROR_MENSAJE + " del cuerpo del Objeto" + "\n";
-            }
-            Long transsaction = getIdTrans();
-            rws.setMensaje(msg);
-            EntityType o = getEntityTypeFromCache(model.getEntity(), transsaction);
-            if (o == null) {
-                msg += "No existe objeto " + model.getEntity() + " con parametros " + model.getEntity() + "\n";
-                LOGGER.log(Level.FINE, String.valueOf(model));
-                return rws;
-            }
-            Class entityClass = o.getJavaType();
-            if (entityClass == null) {
-                msg += "No existe objeto " + model.getEntity() + " con parametros " + model.getEntity() + "\n";
-                LOGGER.log(Level.FINE, String.valueOf(model));
-                return rws;
-            }
-            if (model.getData() == null) {
-                msg += "No existe información a guardar.\n";
-                LOGGER.log(Level.FINE, String.valueOf(model));
-                return rws;
-            }
-            if (model.getData().startsWith("[")) {
-                array = true;
-                Object x = Array.newInstance(entityClass, 1);
-                LOGGER.log(Level.FINE, "Nueva instancia " + x.getClass());
-                entityClass = x.getClass();
-            }
-            rws.setMensaje(msg);
-            List d = new ArrayList();
-            if (array) {
-                Object[] ao = (Object[]) Utilities.toObjectFromJson(model.getData(), entityClass);
-                LOGGER.log(Level.FINE, Arrays.toString(ao));
-                d.addAll(Arrays.asList(ao));
-            } else {
-                d.add(Utilities.toObjectFromJson(model.getData(), entityClass));
-            }
-            rws.setEstado(true);
-            Object datas = null;
-            List rs = new ArrayList();
-            for (Object entity : d) {
-                boolean ok = this.processValidations(rws, entity, model);
-                LOGGER.log(Level.FINE, "Guardar " + ok);
-                if (ok) {
-                    SingularAttribute id = o.getDeclaredId(o.getIdType().getJavaType());
-                    Field field = entity.getClass().getDeclaredField(id.getName());
-                    field.setAccessible(true);
-                    Object idVal = field.get(entity);
-                    if (idVal == null) {
-                        this.getEntityManager().persist(entity);
-                        //this.getEm().getTransaction().commit();
-                        try {
-                            this.getEntityManager().merge(entity);
-                        } catch (Exception e) {
-                            LOGGER.log(Level.WARNING, "Error al refrescar " + e.getMessage());
-                        }
-                    } else {
-                        this.getEntityManager().merge(entity);
-                    }
-                    datas = entity;
-                    rs.add(entity);
-                    rws.setEstado(true);
-                } else {
-                    rws.setEstado(false);
-                    break;
-                }
-            }
-            if (Utilities.isNotEmpty(rs)) {
-                try {
-                    rws.setData(Utilities.toJson(rs));
-                } catch (Exception e) {
-                    LOGGER.log(Level.WARNING, "Error al convertir save(GuardarModel model) " + e.getMessage());
-                }
-            }
-            if (datas != null) {
-                try {
-                    Field f = datas.getClass().getDeclaredField(o.getId(o.getIdType().getJavaType()).getName());
-                    f.setAccessible(true);
-                    Object idVal = f.get(datas);
-                    if (idVal != null) {
-                        try {
-                            Long idParse = Long.valueOf(idVal.toString());
-                            rws.setId(idParse);
-                        } catch (NumberFormatException e) {
-                            LOGGER.log(Level.WARNING, "ID no numérico: " + idVal);
-                            rws.setInfo(idVal.toString());
-                        }
-                    }
-                    //rws.setId(f.getLong(f.get(datas)));
-                } catch (Exception e) {
-                    LOGGER.log(Level.WARNING, "Error al obtener id", e);
-                }
-            }
-            if (rws.getEstado()) {
-                rws.setEstado(true);
-                rws.setMensaje(Messages.DATOS_GUARDADOS);
-            } else {
-                rws.setEstado(false);
-//                rws.setMensaje(Mensajes.DATOS_NO_GUARDADOS);
-            }
-            LOGGER.log(Level.FINE, "Respuesta guardado generico " + rws);
-            removeTranssaction(transsaction);
-            return rws;
-        } catch (Exception e) {
-            rws.setEstado(false);
-            rws.setMensaje(e.getMessage());
-            LOGGER.log(Level.SEVERE, "", e);
-            this.getEntityManager().getTransaction().rollback();
-        }
-        return rws;
+        return guardar(model, false);
     }
 
+    /**
+     * /save/entiti/map: sin id crea la entidad; con id carga la existente y cambia solo las claves
+     * que vinieron en dataMap, sin poner en null lo demás.
+     */
+    @Override
+    @Transactional
+    public Respuesta saveParcial(GuardarModel model) {
+        return guardar(model, true);
+    }
+
+    private Respuesta guardar(GuardarModel model, boolean parcial) {
+        Long transsaction = getIdTrans();
+        try {
+            if (model == null) {
+                throw new FiltroInvalidoException("Guardar: " + Messages.NO_DATO_ERROR_MENSAJE, null);
+            }
+            EntityType o = entidadEscritura(model.getEntity(), transsaction);
+            Class entityClass = o.getJavaType();
+            String entidad = entityClass.getSimpleName();
+            SingularAttribute idAttr = o.getId(o.getIdType().getJavaType());
+            Field campoId = campo(entityClass, idAttr.getName());
+            if (campoId == null) {
+                throw new FiltroInvalidoException("Guardar: " + entidad + " sin campo id accesible", null);
+            }
+            Map<String, Object> mapa = parcial ? model.getDataMap() : null;
+            List<Object> entidades;
+            if (mapa != null) {
+                entidades = new ArrayList<>(Collections.singletonList(leerEntidad(Utilities.toJson(mapa), entityClass, entidad)));
+            } else {
+                entidades = leerEntidades(model.getData(), entityClass, entidad);
+            }
+            Respuesta rws = new Respuesta();
+            rws.setEstado(false);
+            rws.setMensaje("");
+            boolean valido = true;
+            for (Object entity : entidades) {
+                valido &= this.processValidations(rws, entity, model);
+            }
+            if (!valido) {
+                rws.setEstado(false);
+                return rws;
+            }
+            List<Object> rs = new ArrayList<>(entidades.size());
+            for (Object entity : entidades) {
+                Object idVal = campoId.get(entity);
+                if (idVal == null) {
+                    this.getEntityManager().persist(entity);
+                } else if (mapa != null) {
+                    entity = aplicarParcial(entityClass, entidad, idAttr.getName(), idVal, entity, mapa);
+                } else {
+                    this.getEntityManager().merge(entity);
+                }
+                rs.add(entity);
+            }
+            rws.setEstado(true);
+            rws.setData(Utilities.toJson(rs));
+            Object idVal = campoId.get(rs.get(rs.size() - 1));
+            if (idVal != null) {
+                try {
+                    rws.setId(Long.valueOf(idVal.toString()));
+                } catch (NumberFormatException e) {
+                    rws.setInfo(idVal.toString());
+                }
+            }
+            rws.setMensaje(Messages.DATOS_GUARDADOS);
+            LOGGER.log(Level.FINE, "Guardado de " + entidad + ": " + rs.size() + " registros");
+            return rws;
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException("Guardar: no se pudo leer el id", e);
+        } catch (StackOverflowError e) {
+            throw demasiadoAnidada(model == null ? null : model.getEntity());
+        } finally {
+            removeTranssaction(transsaction);
+        }
+    }
+
+    /** Entidades del JSON (objeto o arreglo), con sus autorreferencias; vacío o ilegible responde 409. */
+    private List<Object> leerEntidades(String data, Class entityClass, String entidad) {
+        if (data == null || data.isBlank()) {
+            throw new FiltroInvalidoException("Guardar o eliminar " + entidad + ": no hay datos", null);
+        }
+        List<Object> lista = new ArrayList<>();
+        if (data.trim().startsWith("[")) {
+            Class arreglo = Array.newInstance(entityClass, 0).getClass();
+            Object[] ao;
+            try {
+                ao = (Object[]) Utilities.leerJson(data, arreglo, false);
+            } catch (IllegalArgumentException e) {
+                throw new FiltroInvalidoException("Datos no validos para " + entidad + ": " + e.getMessage(), null);
+            }
+            if (ao == null || ao.length == 0) {
+                throw new FiltroInvalidoException("Guardar o eliminar " + entidad + ": la lista esta vacia", null);
+            }
+            for (Object x : ao) {
+                if (x == null) {
+                    throw new FiltroInvalidoException("Guardar o eliminar " + entidad + ": elemento vacio en la lista", null);
+                }
+                lista.add(x);
+            }
+        } else {
+            lista.add(leerEntidad(data, entityClass, entidad));
+        }
+        return lista;
+    }
+
+    private Object leerEntidad(String json, Class entityClass, String entidad) {
+        Object e;
+        try {
+            e = Utilities.leerJson(json, entityClass, false);
+        } catch (IllegalArgumentException ex) {
+            throw new FiltroInvalidoException("Datos no validos para " + entidad + ": " + ex.getMessage(), null);
+        }
+        if (e == null) {
+            throw new FiltroInvalidoException("Guardar " + entidad + ": no hay datos", null);
+        }
+        return e;
+    }
+
+    /**
+     * Carga la entidad por id y le copia solo las claves de {@code mapa} (leídas en {@code nuevo}).
+     * Una relación se fija por referencia a su id. Clave inexistente o con @JsonIgnore: 409.
+     */
+    private Object aplicarParcial(Class entityClass, String entidad, String idName, Object idVal, Object nuevo,
+                                  Map<String, Object> mapa) throws IllegalAccessException {
+        Object actual = getEntityManager().find(entityClass, idVal);
+        if (actual == null) {
+            throw new FiltroInvalidoException("Guardar: no existe " + entidad + " con ese id", null);
+        }
+        for (String clave : mapa.keySet()) {
+            if (idName.equals(clave)) {
+                continue;
+            }
+            Field f = campo(entityClass, clave);
+            if (f == null || f.isAnnotationPresent(JsonIgnore.class)) {
+                throw new FiltroInvalidoException(limpiar("Guardar: campo inexistente o no editable "
+                                                          + entidad + "." + clave.replaceAll("[^A-Za-z0-9_]", "")), null);
+            }
+            Object valor = f.get(nuevo);
+            if (valor != null && valor.getClass().isAnnotationPresent(Entity.class)) {
+                Field idRef = campoIdEntidad(valor.getClass());
+                Object id = idRef == null ? null : idRef.get(valor);
+                if (id != null) {
+                    valor = getEntityManager().getReference(valor.getClass(), id);
+                }
+            }
+            f.set(actual, valor);
+        }
+        return actual;
+    }
+
+    /** Campo id (@Id o @EmbeddedId) de una entidad, accesible; null si no hay. */
+    private static Field campoIdEntidad(Class<?> clase) {
+        for (Class<?> c = clase; c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Field f : c.getDeclaredFields()) {
+                if (f.isAnnotationPresent(Id.class) || f.isAnnotationPresent(EmbeddedId.class)) {
+                    f.setAccessible(true);
+                    return f;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Persiste (sin id) o actualiza (con id) la entidad; un error sube. */
     @Override
     @Transactional
     public Object saveUpdate(Object entity) {
+        if (entity == null) {
+            return null;
+        }
+        Long transsaction = getIdTrans();
         try {
-            EntityType o = getEntityTypeFromCache(entity.getClass().getSimpleName(), getIdTrans());
-            SingularAttribute id = o.getDeclaredId(o.getIdType().getJavaType());
-            Field field = entity.getClass().getDeclaredField(id.getName());
-            field.setAccessible(true);
+            EntityType o = getEntityTypeFromCache(entity.getClass().getSimpleName(), transsaction);
+            if (o == null) {
+                throw entidadNoEncontrada(entity.getClass().getSimpleName());
+            }
+            SingularAttribute id = o.getId(o.getIdType().getJavaType());
+            Field field = campo(entity.getClass(), id.getName());
+            if (field == null) {
+                throw new IllegalStateException("Sin campo id accesible en " + entity.getClass().getSimpleName());
+            }
             Object idVal = field.get(entity);
             if (idVal == null) {
                 this.getEntityManager().persist(entity);
@@ -1708,123 +1996,113 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
                 update(entity);
             }
             return entity;
-        } catch (Exception e) {
-            LOGGER.log(Level.SEVERE, "-->", e);
-            return null;
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException("No se pudo leer el id de " + entity.getClass().getSimpleName(), e);
+        } finally {
+            removeTranssaction(transsaction);
         }
     }
 
     /**
-     * Guarda lista de objetos sin validación.
+     * Guarda lista de objetos sin validación; un error sube y revierte la transacción.
      *
      * @param list Lista de objetos guardados.
      */
     @Override
     @Transactional
     public Collection saveAll(Collection list) {
-        try {
-            Collection saved = new ArrayList(list.size());
-            int i = 0;
-
-            for (Object entity : list) {
-                saved.add(saveUpdate(entity));
-                if (++i % JDBC_BATCH_SIZE == 0) {
-                    this.getEntityManager().flush();
-                    this.getEntityManager().clear();
-                }
+        Collection saved = new ArrayList(list.size());
+        int i = 0;
+        for (Object entity : list) {
+            saved.add(saveUpdate(entity));
+            if (++i % JDBC_BATCH_SIZE == 0) {
+                this.getEntityManager().flush();
+                this.getEntityManager().clear();
             }
-            this.getEntityManager().flush();
-            this.getEntityManager().clear();
-            return saved;
-        } catch (Exception e) {
-            LOGGER.log(Level.SEVERE, "--> Error el persistir entidad ", e);
-            this.getEntityManager().getTransaction().rollback();
         }
-        return null;
+        this.getEntityManager().flush();
+        this.getEntityManager().clear();
+        return saved;
     }
 
     @Transactional
     public Object update(Object entity) {
-        try {
-            this.getEntityManager().merge(entity);
-            return entity;
-        } catch (Exception e) {
-            LOGGER.log(Level.SEVERE, "-->", e);
-            return null;
-        }
+        this.getEntityManager().merge(entity);
+        return entity;
     }
 
+    /**
+     * Aplica las validaciones del modelo a la entidad. Una regla incumplida suma su mensaje a
+     * {@code rws} y devuelve false. Una regla que no se puede aplicar (campo inexistente, acción
+     * desconocida, {@code >} o {@code <} sobre algo que no es número) responde 409.
+     */
     private boolean processValidations(Respuesta rws, Object entity, GuardarModel model) {
-        String msg = "";
-        if (rws.getMensaje() != null) {
-            msg = rws.getMensaje();
-        }
-        try {
-            if (model.getValidaciones() != null) {
-                for (Map.Entry<String, GuardarModel.Validacion> e : model.getValidaciones().entrySet()) {
-                    try {
-                        String[] split = e.getKey().split("\\.");
-                        int index = 0;
-                        Object v = entity;
-                        for (String sp : split) {
-                            Field f = v.getClass().getDeclaredField(sp);
-                            f.setAccessible(true);
-                            Object o = f.get(v);
-                            LOGGER.log(Level.FINE, "Campo " + sp + " Objeto a buscar " + o + " Validacion " + e.getValue());
-                            if (index == 0 && split.length >= 1) { // referencia dentro de la propiedad
-                                if (e.getValue() != null && e.getValue().getAcciones() != null) {
-                                    for (String vf : e.getValue().getAcciones()) {
-                                        if ("ISNOTNULL".equalsIgnoreCase(vf)) {
-                                            if (o == null) {
-                                                msg += String.format(Messages.FALTA_INGRESAR_CAMPO, "Ingresar o Seleccionar", e.getValue().getDescripcionCampo()) + "\n";
-                                            }
-                                            if (o instanceof String) {
-                                                if (o.toString().trim().length() == 0) {
-                                                    msg += String.format(Messages.FALTA_INGRESAR_CAMPO, "Ingresar o Seleccionar", e.getValue().getDescripcionCampo()) + "\n";
-                                                    LOGGER.log(Level.FINE, String.valueOf(model));
-                                                }
-                                            }
-                                        } else if (">".equalsIgnoreCase(vf)) {
-                                            if (o != null) {
-                                                BigDecimal bd = new BigDecimal(o.toString());
-                                                if (bd.compareTo(BigDecimal.ZERO) <= 0) {
-                                                    msg += String.format(Messages.EXISTE_REGISTRO, "Mayor", "0") + "\n";
-                                                }
-                                            }
-                                        } else if ("<".equalsIgnoreCase(vf)) {
-                                            if (o != null) {
-                                                BigDecimal bd = new BigDecimal(o.toString());
-                                                if (bd.compareTo(BigDecimal.ZERO) >= 0) {
-                                                    msg += String.format(Messages.EXISTE_REGISTRO, "Menor", "0") + "\n";
-                                                }
-                                            }
-                                        }
-
-                                    }
-                                }
-                            } else if (index < (split.length - 1)) { // Si es el primero o el ultimo
-                                LOGGER.log(Level.FINE, "No se hace nada...");
-                            }
-                            index++;
+        String msg = rws.getMensaje() == null ? "" : rws.getMensaje();
+        boolean ok = true;
+        if (model.getValidaciones() != null) {
+            for (Map.Entry<String, GuardarModel.Validacion> e : model.getValidaciones().entrySet()) {
+                String ruta = e.getKey();
+                GuardarModel.Validacion val = e.getValue();
+                if (ruta == null || ruta.isBlank() || val == null) {
+                    throw new FiltroInvalidoException("Validacion sin campo o sin regla", null);
+                }
+                Object o = valorEnRuta(entity, ruta);
+                if (val.getAcciones() == null) {
+                    continue;
+                }
+                for (String vf : val.getAcciones()) {
+                    String accion = vf == null ? "" : vf.trim();
+                    if ("ISNOTNULL".equalsIgnoreCase(accion)) {
+                        if (o == null || (o instanceof String && o.toString().trim().isEmpty())) {
+                            msg += String.format(Messages.FALTA_INGRESAR_CAMPO, "Ingresar o Seleccionar", val.getDescripcionCampo()) + "\n";
+                            ok = false;
                         }
-                    } catch (Exception ex) {
-                        LOGGER.log(Level.SEVERE, "-->", ex);
+                    } else if (">".equals(accion) || "<".equals(accion)) {
+                        if (o == null) {
+                            continue;
+                        }
+                        if (!(o instanceof Number)) {
+                            throw new FiltroInvalidoException(limpiar("Validacion " + accion + " sobre un campo no numerico: " + ruta), null);
+                        }
+                        BigDecimal bd = new BigDecimal(o.toString());
+                        if (">".equals(accion) && bd.compareTo(BigDecimal.ZERO) <= 0) {
+                            msg += String.format(Messages.EXISTE_REGISTRO, "Mayor", "0") + "\n";
+                            ok = false;
+                        } else if ("<".equals(accion) && bd.compareTo(BigDecimal.ZERO) >= 0) {
+                            msg += String.format(Messages.EXISTE_REGISTRO, "Menor", "0") + "\n";
+                            ok = false;
+                        }
+                    } else {
+                        throw new FiltroInvalidoException(limpiar("Validacion con accion desconocida en " + ruta), null);
                     }
                 }
             }
-            if ("".equalsIgnoreCase(msg)) {
-                return true;
-            } else {
-                rws.setMensaje(msg);
-                rws.setEstado(false);
-                return false;
-            }
-        } catch (Exception e) {
-            rws.setEstado(false);
-            rws.setMensaje(e.getMessage());
-            LOGGER.log(Level.SEVERE, "--> ", e);
-            return false;
         }
+        if (!ok) {
+            rws.setMensaje(msg);
+            rws.setEstado(false);
+        }
+        return ok;
+    }
+
+    /** Valor de una ruta (a.b.c) en el objeto, buscando cada campo en la jerarquía; null si un tramo es null. */
+    private Object valorEnRuta(Object entity, String ruta) {
+        Object v = entity;
+        for (String sp : ruta.split("\\.")) {
+            if (v == null) {
+                return null;
+            }
+            Field f = campo(Hibernate.getClass(v), sp);
+            if (f == null) {
+                throw new FiltroInvalidoException(limpiar("Validacion sobre un campo inexistente: " + ruta), null);
+            }
+            try {
+                v = f.get(Hibernate.unproxy(v));
+            } catch (IllegalAccessException ex) {
+                throw new IllegalStateException("No se pudo leer " + sp, ex);
+            }
+        }
+        return v;
     }
 
     //    @Override
@@ -1837,27 +2115,15 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
         return null;
     }
 
+    /** Primer resultado de la búsqueda o null si no hay; un error sube. */
     public Object find(BusquedaModel busq) {
+        Long transsaction = getIdTrans();
+        String nameClazz = busq == null ? null : busq.getEntity();
         try {
-            String nameClazz = busq.getEntity();
-            Long transsaction = getIdTrans();
             boolean isTuple = isMultiColumnQuery(busq);
-            EntityType o = getEntityTypeFromCache(busq.getEntity(), transsaction);
-            if (o == null) {
-                LOGGER.log(Level.INFO, "(find) No existe objeto en cache model " + nameClazz + " con parametros " + busq);
-                return null;
-            }
+            EntityType o = entidadRaiz(nameClazz, transsaction);
             Class domainClass = o.getJavaType();
-            if (domainClass == null) {
-                LOGGER.log(Level.INFO, "No existe objeto " + nameClazz + " con parametros " + busq);
-                return null;
-            }
-            Map<String, Object> mapClazzDonm = joinMappings.get(transsaction);
-            if (mapClazzDonm == null) {
-                mapClazzDonm = new LinkedHashMap<>();
-            }
-            mapClazzDonm.put(CLASS_TRANSLATION_PREFIX + transsaction, domainClass);
-            joinMappings.put(transsaction, mapClazzDonm);
+            updateJoinMappings(transsaction, domainClass);
             CriteriaBuilder builder = this.getEntityManager().getCriteriaBuilder();
             CriteriaQuery query = builder.createQuery(domainClass);
             if (isTuple) {
@@ -1868,189 +2134,139 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
             processWhere(transsaction, builder, from, busq.getFilters(), query);
             processGroupBy(transsaction, busq, query, from);
             processOrderBY(transsaction, builder, from, busq.getOrders(), query);
-            removeTranssaction(transsaction);
             List list = getList(busq, isTuple, query);
             if (Utilities.isNotEmpty(list)) {
                 return list.get(0);
             }
             return null;
-        } catch (FiltroInvalidoException e) {
-            throw e;
-        } catch (Exception e) {
-            LOGGER.log(Level.SEVERE, "", e);
-            return null;
+        } catch (StackOverflowError e) {
+            throw demasiadoAnidada(nameClazz);
+        } finally {
+            removeTranssaction(transsaction);
         }
     }
 
+    /** true si alguna fila cumple los filtros; un error sube (la capa REST responde 409). */
     public boolean exists(BusquedaModel busq) {
+        Long transsaction = getIdTrans();
+        String nameClazz = busq == null ? null : busq.getEntity();
         try {
-            Long transsaction = getIdTrans();
-            EntityType o = getEntityTypeFromCache(busq.getEntity(), transsaction);
-            if (o == null) {
-                throw entidadNoEncontrada(busq.getEntity());
-            }
+            EntityType o = entidadRaiz(nameClazz, transsaction);
             Class domainClass = o.getJavaType();
-            if (domainClass == null) {
-                throw entidadNoEncontrada(busq.getEntity());
-            }
             CriteriaBuilder builder = this.getEntityManager().getCriteriaBuilder();
             CriteriaQuery<Long> countQuery = builder.createQuery(Long.class);
-
-            Map<String, Object> mapClazzDonm = joinMappings.get(transsaction);
-            if (mapClazzDonm == null) {
-                mapClazzDonm = new LinkedHashMap<>();
-            }
-            mapClazzDonm.put(CLASS_TRANSLATION_PREFIX + transsaction, domainClass);
-            joinMappings.put(transsaction, mapClazzDonm);
+            updateJoinMappings(transsaction, domainClass);
 
             Root from = countQuery.from(domainClass);
             Predicate[] preds = processWhere(transsaction, builder, from, busq.getFilters(), countQuery);
             if (busq.getDistinct() != null && busq.getDistinct().equals(true)) {
-                if (preds == null) {
-                    countQuery.select(builder.countDistinct(from));
-                } else {
-                    countQuery.select(builder.countDistinct(from)).where(preds);
-                }
+                countQuery.select(builder.countDistinct(from)).where(preds);
             } else {
-                if (preds == null) {
-                    countQuery.select(builder.count(from));
-                } else {
-                    countQuery.select(builder.count(from)).where(preds);
-                }
+                countQuery.select(builder.count(from)).where(preds);
             }
-//            Long count = this.getEntityManager().createQuery(countQuery).getSingleResult();
             TypedQuery<Long> countTyped = this.getEntityManager().createQuery(countQuery);
-            countTyped.setHint("org.hibernate.readOnly", Boolean.TRUE);
-            try {
-                org.hibernate.query.Query<?> hq = countTyped.unwrap(org.hibernate.query.Query.class);
-                hq.setReadOnly(true);
-                hq.setTimeout(Math.max(1, DEFAULT_QUERY_TIMEOUT_MS / 1000));
-            } catch (Exception ignore) {
-            }
+            aplicarTimeout(countTyped);
             Long count = countTyped.getSingleResult();
-
+            return count != null && count > 0;
+        } catch (StackOverflowError e) {
+            throw demasiadoAnidada(nameClazz);
+        } finally {
             removeTranssaction(transsaction);
-            if (count == null) {
-                count = 0L;
-            }
-            return count > 0;
-        } catch (FiltroInvalidoException e) {
-            throw e;
-        } catch (Exception e) {
-            LOGGER.log(Level.SEVERE, "", e);
-            return false;
         }
     }
 
+    /**
+     * Elimina por id la entidad o el arreglo del modelo. Lista vacía, un elemento sin id o un id
+     * que no existe responden 409 y no se elimina nada (la transacción se revierte).
+     */
     @Transactional
     public boolean deleteModelAll(GuardarModel model) {
+        Long transsaction = getIdTrans();
         try {
-            boolean array = false;
-            Long transsaction = getIdTrans();
-            EntityType o = getEntityTypeFromCache(model.getEntity(), transsaction);
-            if (o == null) {
-                LOGGER.log(Level.FINE, "No existe objeto " + model.getEntity() + " con parametros " + model.getEntity());
-                return false;
+            if (model == null) {
+                throw new FiltroInvalidoException("Eliminar: " + Messages.NO_DATO_ERROR_MENSAJE, null);
             }
-            Class entityClass = o.getJavaType();
-            if (entityClass == null) {
-                LOGGER.log(Level.FINE, "No existe objeto " + model.getEntity() + " con parametros " + model.getEntity());
-                return false;
-            }
-            if (model.getData() == null) {
-                LOGGER.log(Level.FINE, "No existe información a guardar.");
-                return false;
-            }
-            if (model.getData().startsWith("[")) {
-                array = true;
-                Object x = Array.newInstance(entityClass, 1);
-                LOGGER.log(Level.FINE, "Nueva instancia " + x.getClass());
-                entityClass = x.getClass();
-            }
-            List entitiList = new ArrayList();
-            if (array) {
-                Object[] ao = (Object[]) Utilities.toObjectFromJson(model.getData(), entityClass);
-                LOGGER.log(Level.FINE, Arrays.toString(ao));
-                entitiList.addAll(Arrays.asList(ao));
-            } else {
-                entitiList.add(Utilities.toObjectFromJson(model.getData(), entityClass));
-            }
-            boolean deleteAll = deleteAll(entitiList);
-            LOGGER.log(Level.FINE, "Respuesta guardado generico registro eliminados" + deleteAll);
-            removeTranssaction(transsaction);
+            EntityType o = entidadEscritura(model.getEntity(), transsaction);
+            List<Object> entidades = leerEntidades(model.getData(), o.getJavaType(), o.getJavaType().getSimpleName());
+            boolean deleteAll = deleteAll(entidades);
+            LOGGER.log(Level.FINE, "Eliminados " + entidades.size() + " registros de " + o.getName());
             return deleteAll;
-        } catch (Exception e) {
-            LOGGER.log(Level.SEVERE, "--> Error el persistir entidad ", e);
-            this.getEntityManager().getTransaction().rollback();
+        } finally {
+            removeTranssaction(transsaction);
         }
-        return false;
     }
 
+    /**
+     * Elimina cada entidad por su id. Revisa primero que todas tengan id; si una no existe (0
+     * filas) responde 409 y la transacción se revierte. Lista vacía: 409.
+     */
     @Transactional
     public boolean deleteAll(Collection list) {
+        if (list == null || list.isEmpty()) {
+            throw new FiltroInvalidoException("Eliminar: la lista esta vacia", null);
+        }
+        Long transsaction = getIdTrans();
         try {
+            List<Object[]> plan = new ArrayList<>(list.size());
             for (Object entity : list) {
-                Long transsaction = getIdTrans();
+                if (entity == null) {
+                    throw new FiltroInvalidoException("Eliminar: elemento vacio en la lista", null);
+                }
                 EntityType o = getEntityTypeFromCache(entity.getClass().getSimpleName(), transsaction);
                 if (o == null) {
-                    LOGGER.log(Level.FINE, "No existe objeto " + entity.getClass().getSimpleName() + " con parametros " + entity.getClass().getSimpleName());
-                    return false;
+                    throw entidadNoEncontrada(entity.getClass().getSimpleName());
                 }
-                CriteriaDelete<?> criteriaDelete = this.getEntityManager().getCriteriaBuilder().createCriteriaDelete(entity.getClass());
+                String idName = o.getId(o.getIdType().getJavaType()).getName();
+                Field f = campo(entity.getClass(), idName);
+                Object idVal = f == null ? null : f.get(entity);
+                if (idVal == null) {
+                    throw new FiltroInvalidoException("Eliminar: " + o.getName() + " sin id", null);
+                }
+                plan.add(new Object[]{o, idName, idVal});
+            }
+            CriteriaBuilder cb = this.getEntityManager().getCriteriaBuilder();
+            int n = 0;
+            for (Object[] p : plan) {
+                EntityType o = (EntityType) p[0];
+                CriteriaDelete criteriaDelete = cb.createCriteriaDelete(o.getJavaType());
                 Root from = criteriaDelete.from(o.getJavaType());
-                Field f = entity.getClass().getDeclaredField(o.getDeclaredId(o.getIdType().getJavaType()).getName());
-                f.setAccessible(true);
-                Object idVal = f.get(entity);
-                criteriaDelete.where(this.getEntityManager().getCriteriaBuilder().equal(from.get(o.getDeclaredId(o.getIdType().getJavaType()).getName()), idVal));
-                int i = this.getEntityManager().createQuery(criteriaDelete).executeUpdate();
-                removeTranssaction(transsaction);
-                if (++i % JDBC_BATCH_SIZE == 0) {
+                criteriaDelete.where(cb.equal(from.get((String) p[1]), p[2]));
+                int filas = this.getEntityManager().createQuery(criteriaDelete).executeUpdate();
+                if (filas == 0) {
+                    throw new FiltroInvalidoException("Eliminar: no existe " + o.getName() + " con ese id", null);
+                }
+                if (++n % JDBC_BATCH_SIZE == 0) {
                     this.getEntityManager().flush();
                     this.getEntityManager().clear();
                 }
             }
             this.getEntityManager().flush();
             this.getEntityManager().clear();
-
             return true;
-        } catch (Exception e) {
-            LOGGER.log(Level.SEVERE, "--> Error el persistir entidad ", e);
-            this.getEntityManager().getTransaction().rollback();
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException("Eliminar: no se pudo leer el id", e);
+        } finally {
+            removeTranssaction(transsaction);
         }
-        return false;
     }
 
+    /** Total de filas que cumplen los filtros; un error sube (la capa REST responde 409). */
     @Override
     public Long count(BusquedaModel searchCriteria) {
-        String nameClazz = searchCriteria.getEntity();
-        Long count = 0L;
+        String nameClazz = searchCriteria == null ? null : searchCriteria.getEntity();
+        Long idTrans = getIdTrans();
         try {
-            Long idTrans = getIdTrans();
-            EntityType o = getEntityTypeFromCache(nameClazz, idTrans);
-            if (o == null) {
-                throw entidadNoEncontrada(nameClazz);
-            }
-
+            EntityType o = entidadRaiz(nameClazz, idTrans);
             Class domainClass = o.getJavaType();
-            Map<String, Object> mapClazzDonm = joinMappings.get(idTrans);
-            if (mapClazzDonm == null) {
-                mapClazzDonm = new LinkedHashMap<>();
-            }
-            mapClazzDonm.put(CLASS_TRANSLATION_PREFIX + idTrans, domainClass);
-            joinMappings.put(idTrans, mapClazzDonm);
-            if (domainClass == null) {
-                throw entidadNoEncontrada(nameClazz);
-            }
+            updateJoinMappings(idTrans, domainClass);
             CriteriaBuilder builder = this.getEntityManager().getCriteriaBuilder();
-            count = countData(searchCriteria, builder, domainClass, idTrans);
-
+            Long count = countData(searchCriteria, builder, domainClass, idTrans);
             Utilities.logs(this, "Registros encontrados", count);
+            return count;
+        } catch (StackOverflowError e) {
+            throw demasiadoAnidada(nameClazz);
+        } finally {
             removeTranssaction(idTrans);
-        } catch (FiltroInvalidoException e) {
-            throw e;
-        } catch (Exception e) {
-            LOGGER.log(Level.SEVERE, "count " + nameClazz, e);
         }
-        return count;
     }
 }

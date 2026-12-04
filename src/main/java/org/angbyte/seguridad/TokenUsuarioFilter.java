@@ -9,6 +9,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.util.AntPathMatcher;
+import org.springframework.util.StringUtils;
 import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -17,6 +18,7 @@ import java.time.Instant;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -50,11 +52,13 @@ public class TokenUsuarioFilter extends OncePerRequestFilter {
     /** {@code verificador} puede ser nulo. Sin clave lanza IllegalStateException. */
     public TokenUsuarioFilter(SeguridadTokenProperties props, VerificadorAcceso verificador) {
         SeguridadTokenProperties.Jwt jwt = props.getJwt();
-        this.token = new TokenJwt(jwt.getSecret(), jwt.getCodificacionClave(), jwt.getAlgoritmos(), jwt.getClaimUsuario());
+        this.token = new TokenJwt(jwt.getSecret(), jwt.getCodificacionClave(), jwt.getAlgoritmos(), jwt.getClaimUsuario(),
+                jwt.getEmisor(), jwt.getAudiencia());
         if (!token.tieneClave()) {
             throw new IllegalStateException("buho.seguridad.exigir-token=true pero falta buho.seguridad.jwt.secret; "
                     + "defina la clave o apague el interruptor");
         }
+        token.avisosClave().forEach(a -> LOG.warn("[Seguridad] buho.seguridad.jwt.secret: {}", a));
         this.rutasPublicas = props.getRutasPublicas() == null ? List.of() : props.getRutasPublicas().stream()
                 .filter(s -> s != null && !s.isBlank()).map(String::trim).collect(Collectors.toList());
         this.verificador = verificador;
@@ -80,16 +84,45 @@ public class TokenUsuarioFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        if ("OPTIONS".equalsIgnoreCase(request.getMethod())) {
-            return true;
+        return "OPTIONS".equalsIgnoreCase(request.getMethod());
+    }
+
+    /** URI con {@code ..} o {@code %2e} (también tras {@code ;}): puede leerse distinto aquí y en el destino. */
+    static boolean uriAmbigua(String uri) {
+        if (uri == null) {
+            return false;
         }
-        String ruta = request.getRequestURI().substring(request.getContextPath().length());
-        return rutasPublicas.stream().anyMatch(p -> PATRON.match(p, ruta));
+        String u = uri.toLowerCase(Locale.ROOT);
+        return u.contains("..") || u.contains("%2e");
+    }
+
+    /** Ruta dentro de la aplicación: servletPath + pathInfo (ya decodificados), con barras dobles y {@code .} limpiados. */
+    static String rutaDe(HttpServletRequest request) {
+        String servlet = request.getServletPath() == null ? "" : request.getServletPath();
+        String info = request.getPathInfo() == null ? "" : request.getPathInfo();
+        String ruta = servlet + info;
+        if (ruta.isEmpty()) {
+            String uri = request.getRequestURI() == null ? "" : request.getRequestURI();
+            String ctx = request.getContextPath() == null ? "" : request.getContextPath();
+            ruta = uri.startsWith(ctx) ? uri.substring(ctx.length()) : uri;
+        }
+        ruta = StringUtils.cleanPath(ruta.replaceAll("/{2,}", "/"));
+        return ruta.startsWith("/") ? ruta : "/" + ruta;
     }
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
+        if (uriAmbigua(request.getRequestURI())) {
+            LOG.warn("[Seguridad] 400 {} desde {}: URI con '..' o '%2e'", request.getMethod(), request.getRemoteAddr());
+            rechazar(response, 400, "Ruta no válida");
+            return;
+        }
+        String ruta = rutaDe(request);
+        if (rutasPublicas.stream().anyMatch(p -> PATRON.match(p, ruta))) {
+            chain.doFilter(request, response);
+            return;
+        }
         String bearer = tokenDe(request.getHeader(encabezadoToken));
         String usuario = bearer == null ? null : token.usuarioDe(bearer, Instant.now().getEpochSecond()).orElse(null);
         if (usuario == null) {

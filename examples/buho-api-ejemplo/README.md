@@ -1,7 +1,7 @@
 # buho-api-ejemplo
 
 Tienda mínima (Spring Boot 3.2.3, Java 17, H2 en memoria) que usa
-[`io.github.angelnavarror:buho-api:1.0.21`](https://central.sonatype.com/artifact/io.github.angelnavarror/buho-api)
+[`io.github.angelnavarror:buho-api:1.0.22`](https://central.sonatype.com/artifact/io.github.angelnavarror/buho-api)
 desde Maven Central. No hay controladores propios: los endpoints de búsqueda y guardado los registra
 buho-api por autoconfiguración sobre las entidades JPA del proyecto.
 
@@ -100,7 +100,21 @@ curl -s -X POST $U/save/entiti -H "$H" \
 curl -s -X POST $U/save/entiti/map -H "$H" -d '{"entity":"Categoria","dataMap":{"nombre":"Panaderia"}}'
 ```
 
-**6. Con token JWT (perfil `seguridad`).** El perfil activa `buho.seguridad.exigir-token`: sin token,
+**6. Resultado en DTO.** Con `"resolverDto": true` la lista pasa por `ProductoMapper.toDto(List)` (MapStruct,
+`src/main/java/org/ejemplo/tienda/dto`) y cada producto trae solo `id`, `nombre` y `precio`; sin él, la entidad
+completa (con `stock`, `activo` y `categoria`). En `findBy/page` la cabecera `rootSize: 10` no cambia. Una entidad
+sin mapper (`Categoria`) devuelve las entidades y deja un aviso en el log una sola vez.
+
+```bash
+curl -s -X POST $U/findBy -H "$H" \
+  -d '{"entity":"Producto","orders":{"id":"ASC"},"first":0,"pageSize":3,"resolverDto":true}'
+# [{"id":1,"nombre":"Agua mineral 500ml","precio":0.50},{"id":2,"nombre":"Jugo de naranja 1L","precio":1.80},...]
+
+curl -s -i -X POST $U/findBy/page -H "$H" \
+  -d '{"entity":"Producto","orders":{"id":"ASC"},"first":0,"pageSize":3,"resolverDto":true}'
+```
+
+**7. Con token JWT (perfil `seguridad`).** El perfil activa `buho.seguridad.exigir-token`: sin token,
 con firma alterada, vencido o firmado con otra clave responde `401`
 (`{"mensaje":"No autorizado: token ausente, inválido o vencido"}`); con un token válido, `200`.
 
@@ -131,3 +145,6 @@ despliegue real define `BUHO_JWT_CLAVE` con una clave propia (y la misma en quie
 - Con buho-api 1.0.19 y H2 (o cualquier base que no sea PostgreSQL), una página **llena** de `findBy/page` deja en el
   log un `ERROR ... Table "PG_STAT_USER_TABLES" not found`; el resultado es correcto. Desde 1.0.20 ya no aparece.
 - `spring.jpa.hibernate.ddl-auto=create-drop` es solo para este ejemplo en memoria.
+- Hasta buho-api 1.0.21, `resolverDto` nunca encontraba los mappers de MapStruct y devolvía las entidades sin avisar;
+  la demostración del punto 6 necesita 1.0.22. Si aún no está en Maven Central, instálela desde la raíz del repositorio
+  con `mvn -q -DskipTests install`.

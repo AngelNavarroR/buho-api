@@ -6,8 +6,8 @@ Solo la última versión publicada recibe correcciones de seguridad. Actualice a
 
 | Versión | Soporte |
 |---------|---------|
-| 1.0.19 (última) | Sí |
-| 1.0.18 y anteriores | No: actualice a la última |
+| 1.0.22 (última) | Sí |
+| 1.0.21 y anteriores | No: actualice a la última (tienen una inyección SQL por `functions`, ver el CHANGELOG) |
 
 ## Cómo reportar una vulnerabilidad
 

@@ -47,6 +47,11 @@ configuración del `RestTemplate`).
 La caché solo la usan `porClave` y `porClaves`. Recuerda también los valores que **no** existen, con una vigencia
 más corta.
 
+`porClaves` pide páginas del doble de las claves del lote (por omisión, hasta 400 filas). Si una página llega
+llena, pide la siguiente, hasta 10 por lote; si aun así queda llena, avisa en el log y no guarda como ausentes las
+claves no halladas (desde 1.0.22). Si el servicio remoto fija `buho.page-size-maximo`, use un lote de como mucho la
+mitad del tope: con un tope de 200, `.lote(100, ...)`; si no, cada llamada responde 409.
+
 ## Opciones del builder
 
 | Opción | Por omisión | Qué hace |

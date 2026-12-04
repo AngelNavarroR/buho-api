@@ -19,7 +19,8 @@
 
     <properties>
         <java.version>17</java.version>
-        <buho-api.version>1.0.21</buho-api.version>
+        <buho-api.version>1.0.22</buho-api.version>
+        <mapstruct.version>1.6.3</mapstruct.version>
     </properties>
 
     <dependencies>
@@ -27,6 +28,12 @@
             <groupId>io.github.angelnavarror</groupId>
             <artifactId>buho-api</artifactId>
             <version>${buho-api.version}</version>
+        </dependency>
+        <!-- MapStruct genera ProductoMapperImpl, que resolverDto usa para devolver ProductoDto -->
+        <dependency>
+            <groupId>org.mapstruct</groupId>
+            <artifactId>mapstruct</artifactId>
+            <version>${mapstruct.version}</version>
         </dependency>
         <!-- buho-api trae spring-boot-starter-web como provided: la aplicación lo pone -->
         <dependency>
@@ -49,6 +56,19 @@
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <configuration>
+                    <annotationProcessorPaths>
+                        <path>
+                            <groupId>org.mapstruct</groupId>
+                            <artifactId>mapstruct-processor</artifactId>
+                            <version>${mapstruct.version}</version>
+                        </path>
+                    </annotationProcessorPaths>
+                </configuration>
             </plugin>
         </plugins>
     </build>

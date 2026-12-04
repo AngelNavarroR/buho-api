@@ -23,6 +23,8 @@ orden y la página. No hace falta escribir repositorios ni controladores para ca
 - [Paginación por cursor (seek)](#paginación-por-cursor-seek)
 - [OR y AND](#or-y-and)
 - [Funciones y agrupación](#funciones-y-agrupación)
+- [Resultado en DTO (`resolverDto`)](#resultado-en-dto-resolverdto)
+- [Errores 409 y 403](#errores-409-y-403)
 - [Ejemplos JSON](#ejemplos-json)
 - [Builder en Java](#builder-en-java)
 - [Fechas: DateTimeSettings](#fechas-datetimesettings)
@@ -129,15 +131,18 @@ Todos son `POST`, reciben JSON y responden JSON. La ruta base es `buho.path` (po
 |----------|--------|-----------|----------|
 | `/filters/findBy` | `BusquedaModel` | Lista de entidades o de mapas (`[]` sin resultados) | 409 + cabecera `error` |
 | `/filters/findBy/page` | `BusquedaModel` | Página; total en la cabecera `rootSize` | 409 + cabecera `error` |
-| `/filters/findBy/count` | `BusquedaModel` | `Long` con el total | 409 + cabecera `error` si un filtro es inválido; otros errores: 200 con `0` (en el log) |
-| `/filters/findBy/exists` | `BusquedaModel` | `true` / `false` | 409 + cabecera `error` si un filtro es inválido; otros errores: 200 con `false` (en el log) |
-| `/filters/findBy/max` | `BusquedaModel` | **Siempre `0`**: no implementado todavía | — |
-| `/filters/save/entiti` | `GuardarModel` | `Respuesta` | ver [Guardar y eliminar](guardar-eliminar.md) |
-| `/filters/save/entiti/map` | `GuardarModel` | `Respuesta` | ver [Guardar y eliminar](guardar-eliminar.md) |
-| `/filters/eliminar/entiti` | `GuardarModel` | `Respuesta` con `estado` | ver [Guardar y eliminar](guardar-eliminar.md) |
+| `/filters/findBy/count` | `BusquedaModel` | `Long` con el total | 409 + cabecera `error` (desde 1.0.22 ante cualquier error; antes, `0` si no era un filtro inválido) |
+| `/filters/findBy/exists` | `BusquedaModel` | `true` / `false` | 409 + cabecera `error` (desde 1.0.22 ante cualquier error; antes, `false` si no era un filtro inválido) |
+| `/filters/findBy/max` | `BusquedaModel` | `Long`: máximo de la primera columna de `columns` (entera) con los filtros; `0` sin filas. Desde 1.0.22 (antes, siempre `0`) | 409 + cabecera `error` |
+| `/filters/save/entiti` | `GuardarModel` | `Respuesta` | 409 o 403 + cabecera `error`; ver [Guardar y eliminar](guardar-eliminar.md) |
+| `/filters/save/entiti/map` | `GuardarModel` | `Respuesta` | 409 o 403 + cabecera `error`; ver [Guardar y eliminar](guardar-eliminar.md) |
+| `/filters/eliminar/entiti` | `GuardarModel` | `Respuesta` con `estado` | 409 o 403 + cabecera `error`; ver [Guardar y eliminar](guardar-eliminar.md) |
 
 > Estos endpoints leen, guardan y eliminan **cualquier** entidad JPA de la aplicación. No los publique sin
-> protección: active el [filtro JWT](seguridad-jwt.md), use Spring Security o déjelos solo en la red interna.
+> protección: active el [filtro JWT](seguridad-jwt.md), use Spring Security o déjelos solo en la red interna. Desde
+> 1.0.22 puede además limitar las entidades, cerrar la escritura y poner un tope de página (ver
+> [Configuración](configuracion.md#límites-de-los-endpoints-desde-1022)). Errores posibles en
+> [Errores 409 y 403](#errores-409-y-403).
 
 ---
 
@@ -149,12 +154,12 @@ Todos son `POST`, reciben JSON y responden JSON. La ruta base es `buho.path` (po
 |-------|------|-------------|-------------|
 | `entity` | `String` | *obligatorio* | Nombre de la entidad JPA (`"Producto"`). |
 | `filters` | `Map<String, Object>` | `null` | Condiciones WHERE, unidas con AND. La clave es el campo o una ruta con punto; el valor es un valor simple (igualdad) o un `WhereCondition`. |
-| `orders` | `Map<String, String>` | `null` | Orden: campo → `"ASC"` o `"DESC"`. Si hay orden y no incluye el id, se añade el id al final para que la página sea estable. |
+| `orders` | `Map<String, String>` | `null` | Orden: campo → `"ASC"` o `"DESC"` (sin distinguir mayúsculas; otro valor responde 409). Si hay orden y no incluye el id, se añade el id al final para que la página sea estable, salvo con `distinct` y `columns` o `functions`. |
 | `columns` | `List<String>` | `null` | Columnas del SELECT. Sin columnas devuelve la entidad completa. |
 | `functions` | `Map<String, Object>` | `null` | Funciones SQL por columna (ver [Funciones](#funciones-y-agrupación)). |
 | `groupsBy` | `List<String>` | `null` | Campos del GROUP BY. |
 | `first` | `Integer` | `null` | Desplazamiento (fila inicial, desde 0). |
-| `pageSize` | `Integer` | `null` | Filas por página. Sin `pageSize` no hay límite. |
+| `pageSize` | `Integer` | `null` | Filas por página. Sin `pageSize` no hay límite, salvo que la aplicación fije `buho.page-size-maximo`: entonces es obligatorio y no puede pasar del tope (409). |
 | `distinct` | `Boolean` | `true` | Aplica DISTINCT. En tablas grandes conviene `false` si no hay joins que dupliquen filas. |
 | `unicoResultado` | `Boolean` | `false` | Devuelve un solo objeto en vez de una lista (`null` si no hay). |
 
@@ -175,9 +180,9 @@ Todos son `POST`, reciben JSON y responden JSON. La ruta base es `buho.path` (po
 | `gson` | `Boolean` | Serializa el resultado con Gson. |
 | `unproxy` | `Boolean` | Quita los proxies de Hibernate antes de serializar. |
 | `ignoreFieldsGson` | `List<String>` | Campos que Gson omite. |
-| `ignoreClassGson` | `List<Class>` | Clases que Gson omite. |
-| `ignoreClassGsonw` | `List<String>` | Clases que Gson omite, por nombre. |
-| `resolverDto` | `Boolean` | Convierte la lista con el bean `@Mapper` `<Entidad>Mapper` (método `toDto(List)`). Ver [preguntas frecuentes](preguntas-frecuentes.md#resolverdto-no-encuentra-mi-mapper). |
+| `ignoreClassGson` | `List<Class>` | Clases que Gson omite. **Solo desde Java** (desde 1.0.22 no se lee del JSON). |
+| `ignoreClassGsonw` | `List<String>` | Entidades que Gson omite, por su nombre JPA (`"Categoria"`). Es la forma de hacerlo desde JSON. |
+| `resolverDto` | `Boolean` | Convierte la lista con el bean `<Entidad>Mapper` (método `toDto(List)`). Ver [Resultado en DTO](#resultado-en-dto-resolverdto). |
 
 ---
 
@@ -200,16 +205,16 @@ Un filtro con valor simple (`"estado": "A"`) es una igualdad. Para otro operador
 
 | Comparador (y alias) | SQL aproximado | Valores |
 |----------------------|----------------|---------|
-| `EQ` (o cualquier texto no reconocido) | `= v` | 1 |
-| `NE`, `NOT_EQUAL`, `NOTEQUAL` | `<> v` | 1 |
+| `EQ`, `=`, `EQUAL` | `= v` | 1 |
+| `NE`, `NOT_EQUAL`, `NOTEQUAL` | `<> v`; con varios valores, `NOT IN (v1, v2, …)` | 1+ |
 | `GT`, `>` | `> v` | 1 |
 | `GTE`, `>=` (y `GE` desde 1.0.20) | `>= v` | 1 |
 | `LT`, `<` | `< v` | 1 |
 | `LTE`, `<=` (y `LE` desde 1.0.20) | `<= v` | 1 |
-| `LIKE`, `CONTAINS` | `LIKE '%v%'` (los `%` y `_` del valor se escapan) | 1 |
-| `NOT_LIKE`, `NOTLIKE`, `NOT_CONTAINS`, `NOTCONTAINS` | `NOT LIKE '%v%'` | 1+ |
-| `STARTS_WITH`, `STARTSWITH` | `LIKE 'v%'` | 1+ |
-| `ENDS_WITH`, `ENDSWITH` | `LIKE '%v'` | 1+ |
+| `LIKE`, `CONTAINS` | `LIKE '%v%'` (los `%` y `_` del valor se escapan); con varios valores, unidos con `OR` | 1+ |
+| `NOT_LIKE`, `NOTLIKE`, `NOT_CONTAINS`, `NOTCONTAINS` | `NOT LIKE '%v%'`; con varios valores, no contiene ninguno | 1+ |
+| `STARTS_WITH`, `STARTSWITH` | `LIKE 'v%'`; con varios valores, unidos con `OR` | 1+ |
+| `ENDS_WITH`, `ENDSWITH` | `LIKE '%v'`; con varios valores, unidos con `OR` | 1+ |
 | `IN` | `IN (v1, v2, …)` | 1+ |
 | `NOT_IN`, `NOTIN` | `NOT IN (v1, v2, …)` | 1+ |
 | `BETWEEN` | `BETWEEN v1 AND v2` | 2 |
@@ -227,12 +232,29 @@ Un filtro con valor simple (`"estado": "A"`) es una igualdad. Para otro operador
 > **Fechas en igualdad y `STARTS_WITH`.** Sobre un campo `Date`, `EQ` y `STARTS_WITH` comparan el día completo
 > (de 00:00:00 a 23:59:59).
 
+> **Comparador desconocido.** Desde 1.0.22 un comparador que no está en la tabla (`"XX"`, `"EQQ"`) responde 409. Antes
+> se tomaba como igualdad. También responde 409 una condición sin `values` (salvo `IS_NULL`, `IS_NOT_NULL`,
+> `IS_EMPTY` e `IS_NOT_EMPTY`) o con claves que no son de condición (`"comparator"`, `"valores"`): una condición solo
+> admite `comparador`, `values`, `upper` y `trim`.
+
+### Valor directo
+
+| Valor en `filters` | Equivale a |
+|--------------------|------------|
+| `"estado": "A"` | `EQ` con `upper` y `trim` en `true` |
+| `"estado": ["A", "B"]` | `IN` exacto, sin `upper` ni `trim` (desde 1.0.22) |
+| `"estado": null` | 409: para buscar nulos use `IS_NULL` |
+
 ### Tipos admitidos en `values`
 
 `String`, `Long`, `Integer`, `Short`, `Byte`, `Double`, `Float`, `Boolean`, `BigDecimal`, `BigInteger`, `Date`,
 `LocalDate`, `LocalDateTime`, `OffsetDateTime`, `ZonedDateTime`, `Instant` y enums. El valor se convierte al tipo del
 campo; si no se puede (campo inexistente, `"abc"` en un número, fecha ilegible) la búsqueda responde 409 con la
 cabecera `error` (desde 1.0.21; antes el filtro se descartaba y salían todas las filas).
+
+Desde 1.0.22 la conversión es estricta: un booleano solo acepta `true` o `false` (sin distinguir mayúsculas), una fecha
+imposible (`2024-02-30`) responde 409 en lugar de ajustarse, y un número solo se lee como epoch con 10 dígitos o más
+(`"123"` ya no es una fecha de 1970).
 
 ### Formatos de fecha
 
@@ -265,6 +287,13 @@ Una ruta con punto en `filters`, `columns`, `orders`, `groupsBy`, `functions` o 
 
 Los JOIN de un mismo segmento se reutilizan dentro de la consulta. En relaciones OneToMany y ManyToMany una fila
 raíz puede repetirse; `distinct: true` (por omisión) lo evita.
+
+Desde 1.0.22:
+
+- Los JOIN son `LEFT`: ordenar o seleccionar por una relación nula, o filtrarla con `IS_NULL`, ya no quita filas.
+- Una ruta tiene como máximo 6 segmentos (`a.b.c.d.e.f`) y cada segmento debe ser un nombre de atributo. Una ruta
+  inexistente, en cualquier parte de la petición, responde 409.
+- Si la aplicación fija `buho.entidades-permitidas`, una ruta que llega a una entidad fuera de la lista responde 409.
 
 ---
 
@@ -301,9 +330,13 @@ pedida.
 - Si la página llega incompleta (vacía, única o última), el total es `first + filas` y no se ejecuta `COUNT`.
 - Si llega llena, se ejecuta `COUNT`. En PostgreSQL el resultado se guarda en caché por entidad y filtros y se
   invalida cuando cambia el contador de escrituras de la tabla (ver [Caché e índices](cache-e-indices.md)).
+- Si `first` pasa del final, o `pageSize` es 0, también se ejecuta `COUNT`: `rootSize` siempre es el total real
+  (desde 1.0.22).
 - Una búsqueda sin resultados responde `[]` con `rootSize: 0`.
+- `first` y `pageSize` negativos responden 409. Con `buho.page-size-maximo`, `pageSize` es obligatorio y no puede
+  pasar del tope.
 
-Cada consulta tiene un tiempo máximo de 10 s.
+Cada consulta, y su `COUNT`, tiene un tiempo máximo de 10 s.
 
 ---
 
@@ -315,7 +348,9 @@ Más eficiente que `first` en tablas grandes: en vez de saltar filas, filtra des
 2. Páginas siguientes: los mismos datos más `cursorValue` (valor del campo en la última fila) y `cursorIdValue` (su
    id), con `first` en `0` o sin enviarlo.
 
-El cursor no añade el `ORDER BY`: inclúyalo en `orders`.
+El cursor no añade el `ORDER BY`: inclúyalo en `orders`. `cursorDirection` acepta `ASC` o `DESC` sin distinguir mayúsculas.
+Desde 1.0.22, `seek` sin `cursorField` o `cursorDirection`, con otra dirección, o con `cursorIdValue` sin
+`cursorValue` responde 409; `cursorValue` se convierte al tipo del campo con las mismas reglas que los filtros.
 
 ```json
 {
@@ -381,6 +416,12 @@ fuera tiene que ser un atributo real de la entidad aunque no se use (si no, resp
 En `functions` la **clave** es el nombre de la función SQL y el **valor** la columna (o lista de columnas). Si clave
 y valor son iguales, la columna se selecciona tal cual.
 
+Desde 1.0.22 la función debe estar en `buho.funciones-permitidas` (por omisión `count`, `sum`, `avg`, `min`, `max`,
+`upper`, `lower`, `trim`, `length`, `coalesce`, `concat`, `abs`, `round`, `date_trunc` y `extract`; sin distinguir
+mayúsculas) y cada argumento debe ser una ruta de la entidad. `date_trunc` y `extract` admiten además la unidad
+como primer argumento (`{"date_trunc": ["month", "fecha"]}`). Lo demás responde 409 sin llegar a la base. Ver
+[Configuración](configuracion.md#buhofunciones-permitidas).
+
 ```json
 {
   "entity": "LineaPedido",
@@ -401,8 +442,71 @@ y valor son iguales, la columna se selecciona tal cual.
 ```
 
 - Las columnas de una función no llevan alias: salen como `col_0`, `col_1`, … en el orden de `functions`.
-- Con una sola entrada en `functions` no se arma la consulta por columnas; use al menos dos.
+- Una sola entrada en `functions` también funciona desde 1.0.22 (antes había que usar al menos dos).
 - Como la clave es el nombre de la función, cada función aparece una sola vez por consulta.
+
+---
+
+## Resultado en DTO (`resolverDto`)
+
+Con `"resolverDto": true`, la lista de entidades pasa por el `toDto(List)` de un bean de Spring cuya clase empiece
+por `<Entidad>Mapper` (`ProductoMapper`, `ProductoMapperImpl`). Vale en `findBy`, `findBy/page` (el total no cambia)
+y `unicoResultado`.
+
+- El mapper puede ser de MapStruct (`@Mapper(componentModel = "spring")`) o una clase escrita a mano registrada
+  como bean (`@Component`). Lo que cuenta es el nombre de la clase y el método público `toDto` cuyo primer
+  parámetro es `List`.
+- Solo con la entidad completa: con `columns` o `functions` la respuesta ya son mapas y `resolverDto` no se aplica.
+- El prefijo se arma con `entity` tal como llega en la petición: escriba `"Producto"`, no `"producto"`, aunque la
+  búsqueda acepte las dos formas.
+- Si no hay mapper, se devuelven las entidades y se avisa una vez por entidad en el log (WARNING).
+- buho-api no trae MapStruct (desde 1.0.22 tampoco como dependencia): si lo usa, declare `org.mapstruct:mapstruct` y
+  su procesador de anotaciones en la aplicación.
+
+```java
+@Mapper(componentModel = "spring")
+public interface ProductoMapper {
+    List<ProductoDto> toDto(List<Producto> productos);
+}
+```
+
+```json
+{ "entity": "Producto", "first": 0, "pageSize": 20, "resolverDto": true }
+```
+
+Respuesta: `[{ "id": 1, "nombre": "...", "precio": 1200.00 }, ...]` con solo los campos del DTO.
+
+---
+
+## Errores 409 y 403
+
+Un error responde sin cuerpo y con el motivo en la cabecera `error`. El motivo nombra la entidad, el campo y el
+comparador, nunca los valores enviados. Desde 1.0.22, un error que no es de la petición (base caída, tiempo agotado)
+responde «Error al procesar <ruta> (<Excepción>)» y el detalle queda en el log.
+
+| Estado | Causa | Cómo corregirla |
+|--------|-------|-----------------|
+| 409 | `entity` vacía o que no es una entidad JPA («Entidad no encontrada»). | Use el nombre de la entidad (`"Producto"`), no el de la tabla. |
+| 409 | Campo o ruta inexistente en `filters`, `columns`, `orders`, `groupsBy`, `functions`, `cursorField` o dentro de un `OR`/`AND`. | Corrija el nombre del atributo. |
+| 409 | Ruta de más de 6 segmentos, o segmento que no es un nombre de atributo. | Acorte la ruta. |
+| 409 | Comparador desconocido. | Use uno de la [tabla de comparadores](#comparadores). |
+| 409 | Condición sin `values` (salvo `IS_NULL`, `IS_NOT_NULL`, `IS_EMPTY`, `IS_NOT_EMPTY`), con claves que no son de condición, o filtro con valor `null`. | Mande `comparador` y `values`; para nulos, `IS_NULL`. |
+| 409 | Valor que no se puede convertir al tipo del campo (`"abc"` en un número, `"si"` en un booleano, fecha imposible o ilegible). | Mande el valor en el tipo del campo (ver [Tipos](#tipos-admitidos-en-values)). |
+| 409 | `OR`/`AND` anidados en más de 32 niveles. | Aplane la condición. |
+| 409 | Dirección de orden distinta de `ASC`/`DESC`, o función de orden (`campo:func`) que no es `length` ni `trim`. | Corrija `orders`. |
+| 409 | Función fuera de `buho.funciones-permitidas`, o argumento de función que no es una ruta. | Use una función permitida o pida que la añadan a la propiedad. |
+| 409 | `seek` sin `cursorField` o `cursorDirection`, dirección inválida, o `cursorIdValue` sin `cursorValue`. | Complete los datos del cursor. |
+| 409 | `first` o `pageSize` negativos; sin `pageSize` o mayor que `buho.page-size-maximo` (si está fijado). | Mande `pageSize` dentro del tope. |
+| 409 | Entidad, o entidad alcanzada por una ruta, fuera de `buho.entidades-permitidas` (lectura). | Quite la ruta o pida que añadan la entidad. |
+| 409 | `findBy/max` sin `columns` o con una columna que no es entera. | Ponga una columna entera en `columns`. |
+| 409 | Error de la base o tiempo agotado (10 s), también en `count` y `exists` desde 1.0.22. | Revise el log; acote los filtros o añada un índice. |
+| 409 | Guardar o eliminar con datos inválidos (ver [Guardar y eliminar](guardar-eliminar.md#errores)). | Corrija `entity` o `data`. |
+| 403 | Escritura con `buho.escritura.habilitada=false`, o sobre una entidad fuera de `buho.entidades-permitidas`. | Escriba desde un servicio propio o pida que habiliten la escritura. |
+| 400 | Con el filtro de token activo, URI con `..` o `%2e`. | Use la ruta sin `..`. |
+| 401 | Con el filtro de token activo, token ausente, inválido o vencido. | Ver [Seguridad con JWT](seguridad-jwt.md). |
+
+Desde Java, el repositorio lanza `FiltroInvalidoException` (409) u `OperacionNoPermitidaException` (403), las dos en
+`org.angbyte.repositories`.
 
 ---
 

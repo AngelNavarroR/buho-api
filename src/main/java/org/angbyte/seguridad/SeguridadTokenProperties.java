@@ -23,7 +23,17 @@ public class SeguridadTokenProperties {
     private String campoMensaje = "mensaje";
     /** Motivo del 401. */
     private String mensajeNoAutorizado = "No autorizado: token ausente, inválido o vencido";
+    /** Patrones de URL del servlet container donde se registra el filtro. */
+    private List<String> urlPatterns = new ArrayList<>(List.of("/*"));
     private final Jwt jwt = new Jwt();
+
+    public List<String> getUrlPatterns() {
+        return urlPatterns;
+    }
+
+    public void setUrlPatterns(List<String> urlPatterns) {
+        this.urlPatterns = urlPatterns;
+    }
 
     public boolean isExigirToken() {
         return exigirToken;
@@ -94,6 +104,26 @@ public class SeguridadTokenProperties {
         private List<String> algoritmos = new ArrayList<>(List.of("HS512"));
         /** Claim con el usuario. */
         private String claimUsuario = "sub";
+        /** Si no está vacío, el token debe traer este {@code iss}. */
+        private String emisor;
+        /** Si no está vacío, el {@code aud} del token (texto o lista) debe incluirlo. */
+        private String audiencia;
+
+        public String getEmisor() {
+            return emisor;
+        }
+
+        public void setEmisor(String emisor) {
+            this.emisor = emisor;
+        }
+
+        public String getAudiencia() {
+            return audiencia;
+        }
+
+        public void setAudiencia(String audiencia) {
+            this.audiencia = audiencia;
+        }
 
         public String getSecret() {
             return secret;
@@ -130,7 +160,8 @@ public class SeguridadTokenProperties {
         @Override
         public String toString() {
             return "Jwt[secret=" + (secret == null || secret.isBlank() ? "vacío" : "****") + ", codificacionClave="
-                    + codificacionClave + ", algoritmos=" + algoritmos + ", claimUsuario=" + claimUsuario + "]";
+                    + codificacionClave + ", algoritmos=" + algoritmos + ", claimUsuario=" + claimUsuario
+                    + ", emisor=" + emisor + ", audiencia=" + audiencia + "]";
         }
     }
 }

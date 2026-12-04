@@ -5,6 +5,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.angbyte.model.BusquedaModel;
 import org.angbyte.model.GuardarModel;
 import org.angbyte.repositories.FiltroInvalidoException;
+import org.angbyte.repositories.OperacionNoPermitidaException;
 import org.angbyte.service.BuhoService;
 import org.angbyte.utils.Utilities;
 import org.springframework.http.HttpStatus;
@@ -47,9 +48,7 @@ public class BuhoApi {
             result = this.service.findAllDinamic(data);
             Utilities.logs(this, data, request, result);
         } catch (Exception e) {
-            registrarError(request.getRequestURI(), data, e);
-            headers.add("error", e.getMessage());
-            return new ResponseEntity<>(headers, HttpStatus.CONFLICT);
+            return error(request.getRequestURI(), data, e);
         }
         return new ResponseEntity<>(result, headers, HttpStatus.OK);
     }
@@ -62,14 +61,13 @@ public class BuhoApi {
             result = this.service.findAllDinamic(data, headers);
             Utilities.logs(this, data, request, result);
         } catch (Exception e) {
-            registrarError("/findBy/page", data, e);
-            headers.add("error", e.getMessage());
-            return new ResponseEntity<>(headers, HttpStatus.CONFLICT);
+            return error("/findBy/page", data, e);
         }
         return new ResponseEntity<>(result, headers, HttpStatus.OK);
     }
 
     @PostMapping(value = "/findBy/count", produces = "application/json")
+    @SuppressWarnings("unchecked")
     public ResponseEntity<Long> findByCount(@RequestBody BusquedaModel data, HttpServletRequest request, HttpServletResponse response) {
         MultiValueMap<String, String> headers = new LinkedMultiValueMap<>();
         Long result = 0L;
@@ -77,14 +75,12 @@ public class BuhoApi {
             result = this.service.count(data, headers);
             Utilities.logs(this, data, request, result);
         } catch (Exception e) {
-            registrarError("/findBy/count", data, e);
-            headers.add("error", e.getMessage());
-//            ResponseEntity.internalServerError().body(headers);
-            return new ResponseEntity<>(headers, HttpStatus.CONFLICT);
+            return (ResponseEntity<Long>) error("/findBy/count", data, e);
         }
         return new ResponseEntity<>(result, headers, HttpStatus.OK);
     }
 
+    /** Máximo de la primera columna de {@code columns} (entera) con los filtros; 0 si no hay filas. */
     @PostMapping(value = "/findBy/max", produces = "application/json")
     public ResponseEntity<?> findByMax(@RequestBody BusquedaModel data, HttpServletRequest request, HttpServletResponse response) {
         MultiValueMap<String, String> headers = new LinkedMultiValueMap<>();
@@ -93,9 +89,7 @@ public class BuhoApi {
             result = this.service.max(data, headers);
             Utilities.logs(this, data, request, result);
         } catch (Exception e) {
-            LOG.log(Level.SEVERE, "/busquedas/findBy/max: " + data, e);
-            headers.add("error", e.getMessage());
-            return new ResponseEntity<>(headers, HttpStatus.CONFLICT);
+            return error("/findBy/max", data, e);
         }
         return new ResponseEntity<>(result, headers, HttpStatus.OK);
     }
@@ -107,10 +101,7 @@ public class BuhoApi {
             result = this.service.existe(data);
             Utilities.logs(this, data, request, result);
         } catch (Exception e) {
-            registrarError("/findBy/exists", data, e);
-            MultiValueMap<String, String> headers = new LinkedMultiValueMap<>();
-            headers.add("error", e.getMessage());
-            return new ResponseEntity<>(headers, HttpStatus.CONFLICT);
+            return error("/findBy/exists", data, e);
         }
         return new ResponseEntity<>(result, HttpStatus.OK);
     }
@@ -122,9 +113,7 @@ public class BuhoApi {
             result = this.service.saveEntiti(data);
             Utilities.logs(this, data, request, result);
         } catch (Exception e) {
-            LOG.log(Level.SEVERE, "", e);
-//            headers.add("error", e.getMessage());
-            return new ResponseEntity<>(HttpStatus.CONFLICT);
+            return error("/save/entiti", data, e);
         }
         return new ResponseEntity<>(result, HttpStatus.OK);
     }
@@ -136,12 +125,10 @@ public class BuhoApi {
             if (data.getDataMap() != null) {
                 data.setData(Utilities.toJson(data.getDataMap()));
             }
-            result = this.service.saveEntiti(data);
+            result = this.service.saveEntitiMap(data);
             Utilities.logs(this, data, request, result);
         } catch (Exception e) {
-            LOG.log(Level.SEVERE, "", e);
-//            headers.add("error", e.getMessage());
-            return new ResponseEntity<>(HttpStatus.CONFLICT);
+            return error("/save/entiti/map", data, e);
         }
         return new ResponseEntity<>(result, HttpStatus.OK);
     }
@@ -153,18 +140,41 @@ public class BuhoApi {
             result = this.service.delete(data);
             Utilities.logs(this, data, request, result);
         } catch (Exception e) {
-            LOG.log(Level.SEVERE, "", e);
-            return new ResponseEntity<>(HttpStatus.CONFLICT);
+            return error("/eliminar/entiti", data, e);
         }
         return new ResponseEntity<>(result, HttpStatus.OK);
     }
 
-    /** Filtro inválido: aviso sin stacktrace (ya se registró al armarlo); otro error: SEVERE con stacktrace. */
-    private void registrarError(String ruta, BusquedaModel data, Exception e) {
-        if (e instanceof FiltroInvalidoException) {
-            LOG.log(Level.WARNING, ruta + ": " + e.getMessage());
+    /**
+     * Respuesta de error con la cabecera {@code error}: 403 si la operación está deshabilitada,
+     * 409 en otro caso. La cabecera lleva el motivo de un filtro inválido (entidad, campo y
+     * comparador, sin valores) o solo el tipo de error, nunca datos de la petición.
+     */
+    private ResponseEntity<?> error(String ruta, Object data, Exception e) {
+        MultiValueMap<String, String> headers = new LinkedMultiValueMap<>();
+        HttpStatus estado = HttpStatus.CONFLICT;
+        String mensaje;
+        if (e instanceof OperacionNoPermitidaException) {
+            estado = HttpStatus.FORBIDDEN;
+            mensaje = e.getMessage();
+            LOG.log(Level.WARNING, ruta + ": " + mensaje);
+        } else if (e instanceof FiltroInvalidoException) {
+            mensaje = e.getMessage();
+            LOG.log(Level.WARNING, ruta + ": " + mensaje);
         } else {
-            LOG.log(Level.SEVERE, ruta + ": " + data, e);
+            mensaje = "Error al procesar " + ruta + " (" + causaRaiz(e).getClass().getSimpleName() + ")";
+            LOG.log(Level.SEVERE, ruta + ": " + Utilities.describir(data), e);
         }
+        headers.add("error", mensaje == null ? "" : mensaje.replaceAll("[\\r\\n]+", " "));
+        return new ResponseEntity<>(headers, estado);
+    }
+
+    private static Throwable causaRaiz(Throwable e) {
+        Throwable c = e;
+        int n = 0;
+        while (c.getCause() != null && c.getCause() != c && n++ < 20) {
+            c = c.getCause();
+        }
+        return c;
     }
 }

@@ -61,6 +61,7 @@ class BuhoPersistableImplTest {
     private void cleanAndInsertData() {
         // Limpiar datos anteriores (orden por FKs)
         em.getTransaction().begin();
+        em.createQuery("UPDATE Predio p SET p.padre = null").executeUpdate();
         em.createQuery("DELETE FROM EscrituraPropietario").executeUpdate();
         em.createQuery("DELETE FROM Propietario").executeUpdate();
         em.createQuery("DELETE FROM Predio").executeUpdate();
@@ -152,7 +153,11 @@ class BuhoPersistableImplTest {
     /** Arma un BuhoPersistableImpl listo para usar el EntityManager de test. */
     private BuhoPersistableImpl<Object> newRepo() throws Exception {
         BuhoProperties props = new BuhoProperties();
-        BuhoCache buhoCache = new BuhoCache(props);
+        return newRepo(new BuhoCache(props), props);
+    }
+
+    /** Repositorio sobre una caché dada (varias instancias pueden compartirla, como hace un bean por operación). */
+    private BuhoPersistableImpl<Object> newRepo(BuhoCache buhoCache, BuhoProperties props) throws Exception {
         BuhoPersistableImpl<Object> repo = new BuhoPersistableImpl<>(buhoCache, props);
         Field f = BuhoPersistableImpl.class.getDeclaredField("entityManager");
         f.setAccessible(true);
@@ -262,6 +267,114 @@ class BuhoPersistableImplTest {
         assertEquals(1, page.size(), "La página debe traer 1 fila (pageSize=1)");
         assertEquals("2", headers.getFirst("rootSize"),
                 "Página llena -> rootSize debe ser el TOTAL real (2), no first+size (1)");
+    }
+
+    // ═══════════════════════════════════════════════════
+    // resolverDto: mapper <Entidad>Mapper registrado como bean
+    // ═══════════════════════════════════════════════════
+
+    /** DTO de prueba de Predio. */
+    public static class PredioDto {
+        public final String claveCat;
+
+        PredioDto(String claveCat) {
+            this.claveCat = claveCat;
+        }
+    }
+
+    /** Mapper escrito a mano, sin anotaciones de MapStruct. */
+    public static class PredioMapperImpl {
+        public List<PredioDto> toDto(List<Predio> predios) {
+            List<PredioDto> dtos = new ArrayList<>();
+            for (Predio p : predios) {
+                dtos.add(new PredioDto(p.getClaveCat()));
+            }
+            return dtos;
+        }
+    }
+
+    /** Contexto usable sin refresh (el classpath de test mezcla versiones de Spring). */
+    static class ContextoSinRefresh extends org.springframework.context.support.GenericApplicationContext {
+        @Override
+        protected void assertBeanFactoryActive() {
+        }
+    }
+
+    /** Pone en el repo un contexto de Spring con los beans dados. */
+    private void conContexto(BuhoPersistableImpl<Object> repo, Class<?>... beans) throws Exception {
+        ContextoSinRefresh ctx = new ContextoSinRefresh();
+        for (Class<?> b : beans) {
+            ctx.registerBeanDefinition(b.getSimpleName(),
+                    new org.springframework.beans.factory.support.RootBeanDefinition(b));
+        }
+        Field f = BuhoPersistableImpl.class.getDeclaredField("applicationContext");
+        f.setAccessible(true);
+        f.set(repo, ctx);
+    }
+
+    private BusquedaModel prediosConDto() {
+        BusquedaModel model = BusquedaModel.builder("Predio").first(0).pageSize(50).build();
+        model.setResolverDto(true);
+        return model;
+    }
+
+    @Test
+    @DisplayName("resolverDto: con PredioMapperImpl como bean, findBy y findBy/page devuelven DTO")
+    void testResolverDtoConMapper() throws Exception {
+        BuhoPersistableImpl<Object> repo = newRepo();
+        conContexto(repo, PredioMapperImpl.class);
+
+        List<Object> lista = repo.findAllDinamic(prediosConDto());
+        assertEquals(2, lista.size());
+        for (Object o : lista) {
+            assertInstanceOf(PredioDto.class, o, "findBy debe devolver PredioDto");
+        }
+
+        MultiValueMap<String, String> headers = new LinkedMultiValueMap<>();
+        List<Object> page = repo.findAllDinamic(prediosConDto(), headers);
+        assertEquals(2, page.size());
+        for (Object o : page) {
+            assertInstanceOf(PredioDto.class, o, "findBy/page debe devolver PredioDto");
+        }
+        assertEquals("2", headers.getFirst("rootSize"));
+    }
+
+    @Test
+    @DisplayName("resolverDto: sin mapper devuelve las entidades y avisa una sola vez, aunque haya una instancia por llamada")
+    void testResolverDtoSinMapper() throws Exception {
+        BuhoProperties props = new BuhoProperties();
+        BuhoCache compartida = new BuhoCache(props);
+        java.util.logging.Logger log = java.util.logging.Logger.getLogger(BuhoPersistableImpl.class.getName());
+        List<String> avisos = new ArrayList<>();
+        java.util.logging.Handler h = new java.util.logging.Handler() {
+            @Override
+            public void publish(java.util.logging.LogRecord r) {
+                if (r.getLevel() == java.util.logging.Level.WARNING && r.getMessage().contains("resolverDto")) {
+                    avisos.add(r.getMessage());
+                }
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        log.addHandler(h);
+        try {
+            for (int i = 0; i < 3; i++) {
+                BuhoPersistableImpl<Object> repo = newRepo(compartida, props);
+                conContexto(repo);
+                for (Object o : repo.findAllDinamic(prediosConDto())) {
+                    assertInstanceOf(Predio.class, o, "Sin mapper se devuelven las entidades");
+                }
+            }
+        } finally {
+            log.removeHandler(h);
+        }
+        assertEquals(1, avisos.size(), "El aviso de mapper ausente sale una vez por entidad: " + avisos);
     }
 
     private List<String> clavesPredio(BuhoPersistableImpl<Object> repo, BusquedaModel.WhereCondition wc) throws Exception {
@@ -658,6 +771,26 @@ class BuhoPersistableImplTest {
         @Column
         private String direccion;
 
+        @Column
+        private Boolean activo;
+
+        @Column
+        private Integer pisos;
+
+        /** Autorreferencia (guardado sin perderla). */
+        @ManyToOne(fetch = FetchType.LAZY)
+        @JoinColumn(name = "padre_id")
+        private Predio padre;
+
+        /** Campo que no viaja en JSON (no editable por REST). */
+        @com.fasterxml.jackson.annotation.JsonIgnore
+        @Column
+        private String secreto;
+
+        /** Lado inverso: Propietario -> Predio -> propietarios forma un ciclo. */
+        @OneToMany(mappedBy = "predio", fetch = FetchType.LAZY)
+        private List<Propietario> propietarios;
+
         public Predio() {
         }
 
@@ -676,6 +809,42 @@ class BuhoPersistableImplTest {
 
         public String getDireccion() {
             return direccion;
+        }
+
+        public Boolean getActivo() {
+            return activo;
+        }
+
+        public void setActivo(Boolean activo) {
+            this.activo = activo;
+        }
+
+        public Integer getPisos() {
+            return pisos;
+        }
+
+        public void setPisos(Integer pisos) {
+            this.pisos = pisos;
+        }
+
+        public Predio getPadre() {
+            return padre;
+        }
+
+        public void setPadre(Predio padre) {
+            this.padre = padre;
+        }
+
+        public String getSecreto() {
+            return secreto;
+        }
+
+        public void setSecreto(String secreto) {
+            this.secreto = secreto;
+        }
+
+        public List<Propietario> getPropietarios() {
+            return propietarios;
         }
     }
 

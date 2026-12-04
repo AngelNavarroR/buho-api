@@ -7,6 +7,7 @@ import org.angbyte.model.GuardarModel;
 import org.angbyte.model.Respuesta;
 import org.angbyte.repositories.BuhoPersistable;
 import org.angbyte.repositories.FiltroInvalidoException;
+import org.angbyte.repositories.OperacionNoPermitidaException;
 import org.angbyte.utils.Utilities;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -50,111 +51,79 @@ public class BuhoService {
         }
     }
 
+    /** Primer resultado (o mapa con gson); un error sube. */
     public Object find(BusquedaModel data) {
-        try {
-            Object rs = repository.find(data);
-            if (buhoProperties.isDebug()) {
-                LOG.log(Level.INFO, "Resultados de la busqueda: " + (rs == null ? 0 : 1) + " unico resultado: " + data.getUnicoResultado() + " gson: " + data.getGson());
-            }
-            if (data.getUnicoResultado()) {
-                if (data.getGson()) {
-                    return Utilities.toObjecttoHashMap(rs, data.getIgnoreFieldsGson(), data.getIgnoreClassGson());
-                } else {
-                    return rs;
-                }
-            } else {
+        Object rs = repository.find(data);
+        if (buhoProperties.isDebug()) {
+            LOG.log(Level.INFO, "Resultados de la busqueda: " + (rs == null ? 0 : 1) + " unico resultado: " + data.getUnicoResultado() + " gson: " + data.getGson());
+        }
+        if (data.getUnicoResultado()) {
+            if (data.getGson()) {
                 return Utilities.toObjecttoHashMap(rs, data.getIgnoreFieldsGson(), data.getIgnoreClassGson());
-            }
-        } catch (Exception e) {
-            LOG.log(Level.SEVERE, "", e);
-        }
-        return null;
-    }
-
-    public Object findAllDinamic(BusquedaModel data) {
-        try {
-            List<Object> rs = repository.findAllDinamic(data);
-            if (Utilities.isNotEmpty(rs)) {
-                if (buhoProperties.isDebug()) {
-                    LOG.log(Level.INFO, "Resultados de la busqueda: " + rs.size() + " unico resultado: " + data.getUnicoResultado() + " gson: " + data.getGson());
-                }
-                if (data.getUnicoResultado()) {
-                    if (data.getGson()) {
-                        return Utilities.toObjecttoHashMap(rs.get(0), data.getIgnoreFieldsGson(), data.getIgnoreClassGson());
-                    } else {
-                        return rs.get(0);
-                    }
-                } else {
-                    return getResultGson(data, rs);
-                }
             } else {
-                if (buhoProperties.isDebug()) {
-                    LOG.log(Level.INFO, "Resultados de la busqueda: " + rs.size() + " unico resultado: " + data.getUnicoResultado() + " gson: " + data.getGson());
-                }
-                // Sin resultados: un LISTADO vacio se devuelve como [], no como null. Devolviendo
-                // null, el controlador responde 200 con el CUERPO VACIO y el cliente no puede
-                // distinguir "no hay datos" de "algo fallo" -- es lo que dejaba a las grillas con
-                // las filas de la busqueda anterior en pantalla.
-                // Con unicoResultado si se devuelve null: ahi el null SIGNIFICA "no encontrado" y
-                // cambiarlo rompeatria a quien lo consulta.
-                if (!Boolean.TRUE.equals(data.getUnicoResultado())) {
-                    return getResultGson(data, rs);
-                }
+                return rs;
             }
-        } catch (Exception e) {
-            // El error NO se traga: subiendolo, el catch de BuhoApi responde 409 con el detalle en
-            // la cabecera `error`, que es justo para lo que existe. Antes se registraba aqui y se
-            // devolvia null, o sea un 200 vacio indistinguible de una busqueda sin resultados.
-            if (!(e instanceof FiltroInvalidoException)) {
-                LOG.log(Level.SEVERE, "", e);
-            }
-            throw e instanceof RuntimeException ? (RuntimeException) e : new IllegalStateException(e.getMessage(), e);
+        } else {
+            return Utilities.toObjecttoHashMap(rs, data.getIgnoreFieldsGson(), data.getIgnoreClassGson());
         }
-        return null;
     }
 
     /**
-     * Busqueda paginada.
-     *
-     * <p><b>Un fallo aqui NO se traga.</b> Antes, cualquier excepcion se imprimia y el metodo
-     * devolvia null, con lo que el cliente recibia un <b>200 con el cuerpo vacio</b>: exactamente
-     * lo mismo que una busqueda sin resultados. Una consulta rota se veia como "no hay datos", y
-     * quien pinta una grilla no tenia forma de saber que habia fallado. Dejando subir la
-     * excepcion, {@code BuhoApi.findByPage} responde 409 con el detalle en la cabecera
-     * {@code error}, que es justo para lo que ese catch existe.
-     *
-     * <p>El repositorio devuelve null solo cuando el mismo atrapo un error (deja el detalle en la
-     * cabecera {@code Error}); una busqueda sin filas devuelve lista vacia y sale como {@code []}.
+     * Búsqueda sin paginar. Un error sube (BuhoApi responde 409 con la cabecera {@code error}).
+     * Sin resultados: [] para un listado y null con unicoResultado (null = no encontrado).
+     */
+    public Object findAllDinamic(BusquedaModel data) {
+        List<Object> rs = repository.findAllDinamic(data);
+        if (rs == null) {
+            rs = new ArrayList<>();
+        }
+        if (buhoProperties.isDebug()) {
+            LOG.log(Level.INFO, "Resultados de la busqueda: " + rs.size() + " unico resultado: " + data.getUnicoResultado() + " gson: " + data.getGson());
+        }
+        if (Boolean.TRUE.equals(data.getUnicoResultado())) {
+            if (rs.isEmpty()) {
+                return null;
+            }
+            return data.getGson()
+                    ? Utilities.toObjecttoHashMap(rs.get(0), data.getIgnoreFieldsGson(), data.getIgnoreClassGson())
+                    : rs.get(0);
+        }
+        return getResultGson(data, rs);
+    }
+
+    /**
+     * Busqueda paginada. Un error sube y {@code BuhoApi.findByPage} responde 409 con el detalle
+     * en la cabecera {@code error}; una busqueda sin filas sale como {@code []}.
      */
     public Object findAllDinamic(BusquedaModel data, MultiValueMap<String, String> headers) {
         List<Object> allDinamic = repository.findAllDinamic(data, headers);
         if (allDinamic == null) {
-            List<String> detalle = headers != null ? headers.get("Error") : null;
-            throw new IllegalStateException("La busqueda paginada fallo"
-                    + (detalle != null && !detalle.isEmpty() ? ": " + detalle.get(0) : "."));
+            throw new IllegalStateException("La busqueda paginada fallo.");
         }
         return getResultGson(data, allDinamic);
     }
 
-    public Object saveEntiti(GuardarModel data) {
-        try {
-            return repository.save(data);
-        } catch (Exception e) {
-            LOG.log(Level.SEVERE, "", e);
+    /** Con buho.escritura.habilitada=false, la escritura por REST responde 403. */
+    private void exigirEscritura() {
+        if (buhoProperties != null && !buhoProperties.getEscritura().isHabilitada()) {
+            throw new OperacionNoPermitidaException("La escritura por REST esta deshabilitada (buho.escritura.habilitada=false)");
         }
-        return null;
+    }
+
+    /** /save/entiti; un error sube. */
+    public Object saveEntiti(GuardarModel data) {
+        exigirEscritura();
+        return repository.save(data);
+    }
+
+    /** /save/entiti/map: con id existente cambia solo las claves de dataMap; un error sube. */
+    public Object saveEntitiMap(GuardarModel data) {
+        exigirEscritura();
+        return repository.saveParcial(data);
     }
 
     public Boolean existe(BusquedaModel data) {
-        try {
-            boolean exists = repository.exists(data);
-            return exists;
-        } catch (FiltroInvalidoException e) {
-            throw e;
-        } catch (Exception e) {
-            LOG.log(Level.SEVERE, "", e);
-        }
-        return false;
+        return repository.exists(data);
     }
 
     /**
@@ -164,13 +133,7 @@ public class BuhoService {
      * @return Obejto persistido
      */
     public Object save(Object entiti) {
-        try {
-            Object rsd = repository.saveEntity(entiti);
-            return rsd;
-        } catch (Exception e) {
-            LOG.log(Level.SEVERE, "", e);
-        }
-        return null;
+        return repository.saveEntity(entiti);
     }
 
     /**
@@ -180,69 +143,39 @@ public class BuhoService {
      * @return Obejto persistido
      */
     public Collection saveAll(Collection entities) {
-        try {
-            Collection rsd = repository.saveAll(entities);
-            return rsd;
-        } catch (Exception e) {
-            LOG.log(Level.SEVERE, "", e);
-        }
-        return null;
+        return repository.saveAll(entities);
     }
 
     public Long max(BusquedaModel data, MultiValueMap<String, String> headers) {
-        try {
-            Long rsd = repository.max(data);
-            return rsd;
-        } catch (Exception e) {
-            LOG.log(Level.SEVERE, "", e);
-        }
-        return 0l;
+        return repository.max(data);
     }
 
     /**
-     * Puede recibir una lista o un solo objeto
+     * Puede recibir una lista o un solo objeto; un error sube.
      *
      * @param entity
      * @return
      */
     public Object delete(GuardarModel entity) {
-        try {
-            boolean delete = repository.deleteModelAll(entity);
-            Respuesta respuestaWs = new Respuesta();
-            respuestaWs.setEstado(delete);
-            return respuestaWs;
-        } catch (Exception e) {
-            LOG.log(Level.SEVERE, "", e);
-            return null;
-        }
+        exigirEscritura();
+        boolean delete = repository.deleteModelAll(entity);
+        Respuesta respuestaWs = new Respuesta();
+        respuestaWs.setEstado(delete);
+        return respuestaWs;
     }
 
     /**
-     * Puede recibir una lista o un solo objeto
+     * Puede recibir una lista o un solo objeto; un error sube.
      *
      * @param entities
      * @return
      */
     public boolean deleteAll(Collection entities) {
-        try {
-            boolean delete = repository.deleteAll(entities);
-            return delete;
-        } catch (Exception e) {
-            LOG.log(Level.SEVERE, "", e);
-            return false;
-        }
+        return repository.deleteAll(entities);
     }
 
 
     public Long count(BusquedaModel data, MultiValueMap<String, String> headers) {
-        try {
-            Long rsd = repository.count(data);
-            return rsd;
-        } catch (FiltroInvalidoException e) {
-            throw e;
-        } catch (Exception e) {
-            LOG.log(Level.SEVERE, "", e);
-        }
-        return 0l;
+        return repository.count(data);
     }
 }

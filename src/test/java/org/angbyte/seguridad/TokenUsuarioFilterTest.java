@@ -151,6 +151,152 @@ class TokenUsuarioFilterTest {
         return cab + "." + datos + "." + b64.encodeToString(m.doFinal((cab + "." + datos).getBytes(StandardCharsets.US_ASCII)));
     }
 
+    /** Token HS512 con los claims dados (JSON del payload tal cual). */
+    static String tokenConDatos(String secreto, String json) throws Exception {
+        Base64.Encoder b64 = Base64.getUrlEncoder().withoutPadding();
+        String cab = b64.encodeToString("{\"alg\":\"HS512\"}".getBytes(StandardCharsets.UTF_8));
+        String datos = b64.encodeToString(json.getBytes(StandardCharsets.UTF_8));
+        Mac m = Mac.getInstance("HmacSHA512");
+        m.init(new SecretKeySpec(TokenJwt.claveDe(secreto), "HmacSHA512"));
+        return cab + "." + datos + "." + b64.encodeToString(m.doFinal((cab + "." + datos).getBytes(StandardCharsets.US_ASCII)));
+    }
+
+    @Test
+    void nbfSeRespetaSiViene() throws Exception {
+        TokenJwt jwt = new TokenJwt(SECRETO);
+        long ahora = Instant.now().getEpochSecond();
+        long exp = ahora + 600;
+        assertTrue(jwt.usuarioDe(tokenConDatos(SECRETO, "{\"sub\":\"ana\",\"exp\":" + exp + ",\"nbf\":" + (ahora + 60) + "}"), ahora)
+                .isEmpty(), "aún no vigente");
+        assertTrue(jwt.usuarioDe(tokenConDatos(SECRETO, "{\"sub\":\"ana\",\"exp\":" + exp + ",\"nbf\":\"mañana\"}"), ahora)
+                .isEmpty(), "nbf no numérico");
+        assertEquals(Optional.of("ana"), jwt.usuarioDe(tokenConDatos(SECRETO,
+                "{\"sub\":\"ana\",\"exp\":" + exp + ",\"nbf\":" + ahora + "}"), ahora), "vigente desde ahora");
+        assertEquals(Optional.of("ana"), jwt.usuarioDe(tokenConDatos(SECRETO, "{\"sub\":\"ana\",\"exp\":" + exp + "}"), ahora),
+                "sin nbf");
+    }
+
+    @Test
+    void emisorYAudienciaSeExigenSoloSiSeConfiguran() throws Exception {
+        long ahora = Instant.now().getEpochSecond();
+        String exp = ",\"exp\":" + (ahora + 600) + "}";
+        TokenJwt exige = new TokenJwt(SECRETO, TokenJwt.CodificacionClave.BASE64, List.of("HS512"), "sub", "auth", "buho");
+        TokenJwt libre = new TokenJwt(SECRETO);
+        String sinNada = tokenConDatos(SECRETO, "{\"sub\":\"ana\"" + exp);
+        assertTrue(exige.usuarioDe(sinNada, ahora).isEmpty(), "sin iss ni aud");
+        assertEquals(Optional.of("ana"), libre.usuarioDe(sinNada, ahora), "sin configurar no se exigen");
+        assertTrue(exige.usuarioDe(tokenConDatos(SECRETO, "{\"sub\":\"ana\",\"iss\":\"otro\",\"aud\":\"buho\"" + exp), ahora)
+                .isEmpty(), "otro emisor");
+        assertTrue(exige.usuarioDe(tokenConDatos(SECRETO, "{\"sub\":\"ana\",\"iss\":\"auth\",\"aud\":\"otra\"" + exp), ahora)
+                .isEmpty(), "otra audiencia");
+        assertEquals(Optional.of("ana"), exige.usuarioDe(tokenConDatos(SECRETO,
+                "{\"sub\":\"ana\",\"iss\":\"auth\",\"aud\":\"buho\"" + exp), ahora));
+        assertEquals(Optional.of("ana"), exige.usuarioDe(tokenConDatos(SECRETO,
+                "{\"sub\":\"ana\",\"iss\":\"auth\",\"aud\":[\"x\",\"buho\"]" + exp), ahora), "aud en lista");
+        SeguridadTokenProperties p = new SeguridadTokenProperties();
+        p.getJwt().setSecret(SECRETO);
+        p.getJwt().setEmisor("auth");
+        p.getJwt().setAudiencia("buho");
+        assertEquals(401, correr(p, null, "/api/x", Map.of("Authorization", "Bearer " + sinNada)).estado, "el filtro los exige");
+    }
+
+    @Test
+    void avisosDeClaveCortaODescartada() {
+        String de64 = Base64.getEncoder().encodeToString(new byte[64]);
+        assertTrue(new TokenJwt(de64).avisosClave().isEmpty(), "64 bytes bastan para HS512");
+        assertTrue(new TokenJwt(SECRETO).avisosClave().stream().anyMatch(a -> a.contains("HS512 pide al menos 64")));
+        TokenJwt hs256 = new TokenJwt(Base64.getEncoder().encodeToString(new byte[32]), TokenJwt.CodificacionClave.BASE64,
+                List.of("HS256"), "sub");
+        assertTrue(hs256.avisosClave().isEmpty(), "32 bytes bastan para HS256");
+        TokenJwt hs384 = new TokenJwt(Base64.getEncoder().encodeToString(new byte[40]), TokenJwt.CodificacionClave.BASE64,
+                List.of("HS384"), "sub");
+        assertTrue(hs384.avisosClave().stream().anyMatch(a -> a.contains("HS384 pide al menos 48")));
+        assertTrue(new TokenJwt(de64 + "-_!").avisosClave().stream().anyMatch(a -> a.startsWith("BASE64 descartó 3")),
+                "caracteres fuera del alfabeto");
+        assertTrue(new TokenJwt(de64 + "AB").avisosClave().stream().anyMatch(a -> a.startsWith("BASE64 descartó 2")),
+                "grupo incompleto");
+        TokenJwt texto = new TokenJwt("x".repeat(64) + "-_!", TokenJwt.CodificacionClave.TEXTO, List.of("HS512"), "sub");
+        assertTrue(texto.avisosClave().isEmpty(), "TEXTO no descarta nada");
+    }
+
+    @Test
+    void motivoDelRechazoVaEnFineSinElToken() throws Exception {
+        java.util.logging.Logger jul = java.util.logging.Logger.getLogger(TokenJwt.class.getName());
+        List<String> mensajes = new ArrayList<>();
+        java.util.logging.Handler h = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord r) {
+                mensajes.add(r.getLevel() + " " + java.text.MessageFormat.format(r.getMessage(), r.getParameters()));
+            }
+            @Override public void flush() { }
+            @Override public void close() { }
+        };
+        java.util.logging.Level antes = jul.getLevel();
+        jul.setLevel(java.util.logging.Level.FINE);
+        jul.addHandler(h);
+        try {
+            String malo = token(OTRO, "HS512", "ana", dentroDeUnaHora());
+            assertTrue(new TokenJwt(SECRETO).usuarioDe(malo, Instant.now().getEpochSecond()).isEmpty());
+            assertEquals(List.of("FINE [Seguridad] token rechazado: firma inválida"), mensajes);
+            assertTrue(mensajes.stream().noneMatch(m -> m.contains(malo) || m.contains(malo.split("\\.")[2])));
+        } finally {
+            jul.removeHandler(h);
+            jul.setLevel(antes);
+        }
+    }
+
+    @Test
+    void uriAmbiguaDa400AntesDeLasRutasPublicas() throws Exception {
+        SeguridadTokenProperties p = new SeguridadTokenProperties();
+        p.getJwt().setSecret(SECRETO);
+        // El contenedor normaliza a /api/x; la URI cruda parece pública.
+        assertEquals(400, correr(p, null, "/actuator/../api/x", "/api/x", Map.of()).estado);
+        assertEquals(400, correr(p, null, "/actuator/health;x=1/../../api/x", "/api/x", Map.of()).estado);
+        assertEquals(400, correr(p, null, "/actuator/%2E%2E/api/x", "/api/x", Map.of()).estado);
+        assertEquals(400, correr(p, null, "/actuator/..;/x", "/x", Map.of()).estado, "';' seguido de '..'");
+        assertEquals(400, correr(p, null, "/actuator/%2e;/x", "/x", Map.of()).estado, "';' seguido de '%2e'");
+        Resultado r = correr(p, null, "/actuator/..", "/", Map.of());
+        assertEquals("{\"mensaje\":\"Ruta no válida\"}", r.cuerpo);
+        assertNull(r.cabeceras.get("WWW-Authenticate"));
+    }
+
+    /** JSF agrega {@code ;jsessionid=...} solo: no es ambiguo y el token decide. */
+    @Test
+    void jsessionidEnLaUriNoDa400() throws Exception {
+        SeguridadTokenProperties p = new SeguridadTokenProperties();
+        p.getJwt().setSecret(SECRETO);
+        Resultado ok = correr(p, null, "/x;jsessionid=ABC", "/x", Map.of("Authorization",
+                "Bearer " + token(SECRETO, "HS512", "ana", dentroDeUnaHora())));
+        assertEquals(200, ok.estado, "token válido pasa");
+        assertEquals("ana", ok.atributo);
+        assertEquals(401, correr(p, null, "/x;jsessionid=ABC", "/x", Map.of()).estado, "sin token sigue exigiéndolo");
+        assertEquals(400, correr(p, null, "/actuator;jsessionid=ABC/../x", "/x", Map.of()).estado,
+                "con '..' detrás sigue en 400");
+        assertEquals(200, correr(p, null, "/actuator/health;jsessionid=ABC", "/actuator/health", Map.of()).estado,
+                "ruta pública con jsessionid");
+    }
+
+    @Test
+    void rutaPublicaSeComparaContraElServletPath() throws Exception {
+        SeguridadTokenProperties p = new SeguridadTokenProperties();
+        p.getJwt().setSecret(SECRETO);
+        assertEquals(200, correr(p, null, "/%61ctuator/health", "/actuator/health", Map.of()).estado, "codificada, pública");
+        assertEquals(401, correr(p, null, "/actuator/health", "/api/x", Map.of()).estado, "manda el servletPath");
+        assertEquals(200, correr(p, null, "//actuator//health", "//actuator//health", Map.of()).estado, "barras dobles");
+        assertEquals("/a/b", TokenUsuarioFilter.rutaDe(peticion("/ctx/a/b", "/ctx", null, null)), "sin servletPath usa la URI");
+        assertEquals("/app/a", TokenUsuarioFilter.rutaDe(peticion("/ctx/app/a", "/ctx", "/app", "/a")), "servletPath + pathInfo");
+    }
+
+    private static HttpServletRequest peticion(String uri, String ctx, String servletPath, String pathInfo) {
+        return (HttpServletRequest) Proxy.newProxyInstance(HttpServletRequest.class.getClassLoader(),
+                new Class<?>[]{HttpServletRequest.class}, (p, m, a) -> switch (m.getName()) {
+                    case "getRequestURI" -> uri;
+                    case "getContextPath" -> ctx;
+                    case "getServletPath" -> servletPath;
+                    case "getPathInfo" -> pathInfo;
+                    default -> null;
+                });
+    }
+
     // ---------------------------------------------------------------- dobles sin dependencias
 
     private static final class Resultado {
@@ -170,13 +316,20 @@ class TokenUsuarioFilterTest {
 
     private static Resultado correr(SeguridadTokenProperties props, VerificadorAcceso v, String ruta,
                                     Map<String, String> cabeceras) throws Exception {
+        return correr(props, v, ruta, ruta, cabeceras);
+    }
+
+    /** {@code uri}: URI cruda sin el contexto; {@code servletPath}: la ruta que el contenedor ya normalizó. */
+    private static Resultado correr(SeguridadTokenProperties props, VerificadorAcceso v, String uri, String servletPath,
+                                    Map<String, String> cabeceras) throws Exception {
         TokenUsuarioFilter filtro = new TokenUsuarioFilter(props, v);
         Resultado r = new Resultado();
         Map<String, Object> atributos = new HashMap<>();
         HttpServletRequest req = (HttpServletRequest) Proxy.newProxyInstance(HttpServletRequest.class.getClassLoader(),
                 new Class<?>[]{HttpServletRequest.class}, (p, m, a) -> switch (m.getName()) {
                     case "getMethod" -> "GET";
-                    case "getRequestURI" -> "/ctx" + ruta;
+                    case "getRequestURI" -> "/ctx" + uri;
+                    case "getServletPath" -> servletPath;
                     case "getContextPath" -> "/ctx";
                     case "getRemoteAddr" -> "127.0.0.1";
                     case "getHeader" -> cabeceras.entrySet().stream().filter(e -> e.getKey().equalsIgnoreCase((String) a[0]))

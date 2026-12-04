@@ -61,6 +61,8 @@ public class BusquedaModel implements Serializable {
     private Object cursorIdValue;    // Valor del cursor para el ID (desempate)
 
     private List<String> ignoreFieldsGson;
+    /** Solo desde Java: no se lee de JSON (Jackson cargaría clases arbitrarias). Desde JSON, ignoreClassGsonw. */
+    @JsonIgnore
     private List<Class> ignoreClassGson;
     private List<String> ignoreClassGsonw;
 
@@ -97,36 +99,37 @@ public class BusquedaModel implements Serializable {
 
     public void setFilters(Map<String, Object> filters) {
         if (filters != null) {
-            filters.replaceAll((key, value) -> {
-                if (value instanceof Map) {
-                    WhereCondition cond = null;
-                    try {
-                        cond = (WhereCondition) Utilities.toObjectFromJson(Utilities.toJson(value), WhereCondition.class);
-                        if (cond != null && (cond.comparador != null || cond.values != null)) {
-                            value = cond;
-                            return cond;
-                        } else {
-                            return value;
-                        }
-                    } catch (Exception c) {
-                        LOGGER.log(Level.WARNING, "Error al extraer js desde Map key " + key + " vallue " + value + "-nValue " + value + " is map " + (value instanceof Map) + " cond " + cond);
-                        return value;
-                    }
-                } else if (value.toString().startsWith("{") && value.toString().endsWith("}")) {
-                    try {
-                        WhereCondition cond = (WhereCondition) Utilities.toObjectFromJson(value, WhereCondition.class);
-                        if (cond != null) {
-                            value = cond;
-                            return cond;
-                        }
-                    } catch (Exception c) {
-                        LOGGER.log(Level.WARNING, "Error al extraer js key " + key + " vallue " + value);
-                    }
-                }
-                return value;
-            });
+            filters.replaceAll((key, value) -> convertirCondicion(key, value));
         }
         this.filters = filters;
+    }
+
+    /**
+     * Un mapa (o texto JSON) con solo claves de condición pasa a WhereCondition; lo demás queda tal
+     * cual y se valida al armar la consulta, donde un valor no reconocido responde 409.
+     */
+    private static Object convertirCondicion(String key, Object value) {
+        Object m = value;
+        if (value instanceof String) {
+            String s = ((String) value).trim();
+            if (!(s.startsWith("{") && s.endsWith("}"))) {
+                return value;
+            }
+            try {
+                m = Utilities.leerJson(s, HashMap.class, true);
+            } catch (IllegalArgumentException e) {
+                LOGGER.log(Level.FINE, "Filtro " + key + ": texto no es una condicion JSON (" + e.getMessage() + ")");
+                return value;
+            }
+        }
+        if (m instanceof Map && WhereCondition.esCondicion((Map<?, ?>) m)) {
+            try {
+                return Utilities.leerJson(Utilities.toJson(m), WhereCondition.class, true);
+            } catch (IllegalArgumentException e) {
+                LOGGER.log(Level.FINE, "Filtro " + key + ": condicion no convertible (" + e.getMessage() + ")");
+            }
+        }
+        return value;
     }
 
     public Integer getFirst() {
@@ -215,10 +218,12 @@ public class BusquedaModel implements Serializable {
         this.ignoreFieldsGson = ignoreFieldsGson;
     }
 
+    @JsonIgnore
     public List<Class> getIgnoreClassGson() {
         return ignoreClassGson;
     }
 
+    @JsonIgnore
     public void setIgnoreClassGson(List<Class> ignoreClassGson) {
         this.ignoreClassGson = ignoreClassGson;
     }
@@ -350,6 +355,15 @@ public class BusquedaModel implements Serializable {
         public WhereCondition(String comparador, List<Object> values) {
             this.comparador = comparador;
             this.values = values;
+        }
+
+        /** Claves que admite una condición escrita como mapa (comparatorOp lo agrega Jackson al serializarla). */
+        public static final Set<String> CLAVES = Set.of("comparador", "values", "trim", "upper", "comparatorOp");
+
+        /** true si el mapa tiene comparador o values y ninguna clave fuera de {@link #CLAVES}. */
+        public static boolean esCondicion(Map<?, ?> map) {
+            return map != null && (map.containsKey("comparador") || map.containsKey("values"))
+                   && CLAVES.containsAll(map.keySet());
         }
 
         public static DateTimeSettings getDateTimeSettings() {
@@ -500,12 +514,15 @@ public class BusquedaModel implements Serializable {
             return prefix + escapeLike(base, DATE_TIME_SETTINGS.likeEscape) + suffix;
         }
 
+        /** Epoch en milisegundos: solo con 10 o más dígitos, para no leer un año como fecha de 1970. */
+        private static boolean esEpoch(String s) {
+            return s.matches("-?\\d{10,}");
+        }
+
         private Date tryParseDate(String s, int indexInValues) {
             // 0) epoch millis
-            try {
-                long epoch = Long.parseLong(s);
-                return new Date(epoch);
-            } catch (NumberFormatException ignore) {
+            if (esEpoch(s)) {
+                return new Date(Long.parseLong(s));
             }
 
             // 1) Instant ISO-8601
@@ -521,11 +538,13 @@ public class BusquedaModel implements Serializable {
                 return Date.from(local.toInstant());
             }
 
-            // 4) Legado por compatibilidad
+            // 4) Legado por compatibilidad, sin fechas imposibles (setLenient false)
             try {
                 java.text.SimpleDateFormat formato = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
+                formato.setLenient(false);
                 return formato.parse(s);
             } catch (Exception ignore) {
+                LOG.log(Level.FINEST, "No es fecha legado yyyy-MM-dd HH:mm:ss");
             }
 
             return null;
@@ -570,6 +589,10 @@ public class BusquedaModel implements Serializable {
             return tryParseLocalAtZone(s, indexInValues);
         }
 
+        /**
+         * Valores convertidos al tipo del campo; los null y "null" se omiten. Un valor que no se
+         * puede convertir lanza {@link ValorNoConvertibleException} (sin el valor en el mensaje).
+         */
         @JsonIgnore
         public List<Object> getValuesCast(Class<?> fieldType) {
             if (values == null) return new ArrayList<>();
@@ -580,118 +603,105 @@ public class BusquedaModel implements Serializable {
                 if (value == null) continue;
                 String s = value.toString();
                 if ("null".equalsIgnoreCase(s)) continue;
-
-                try {
-                    if (fieldType.equals(String.class)) {
-                        list.add(normalize(s));
-                        continue;
-                    }
-                    if (fieldType.equals(BigDecimal.class)) {
-                        list.add(new BigDecimal(s));
-                        continue;
-                    }
-                    if (fieldType.equals(BigInteger.class)) {
-                        list.add(new BigInteger(s));
-                        continue;
-                    }
-                    if (fieldType.equals(Long.class) || fieldType.equals(long.class)) {
-                        list.add(Long.valueOf(s));
-                        continue;
-                    }
-                    if (fieldType.equals(Integer.class) || fieldType.equals(int.class)) {
-                        list.add(Integer.valueOf(s));
-                        continue;
-                    }
-                    if (fieldType.equals(Short.class) || fieldType.equals(short.class)) {
-                        list.add(Short.valueOf(s));
-                        continue;
-                    }
-                    if (fieldType.equals(Byte.class) || fieldType.equals(byte.class)) {
-                        list.add(Byte.valueOf(s));
-                        continue;
-                    }
-                    if (fieldType.equals(Double.class) || fieldType.equals(double.class)) {
-                        list.add(Double.valueOf(s));
-                        continue;
-                    }
-                    if (fieldType.equals(Float.class) || fieldType.equals(float.class)) {
-                        list.add(Float.valueOf(s));
-                        continue;
-                    }
-                    if (fieldType.equals(Boolean.class) || fieldType.equals(boolean.class)) {
-                        list.add(Boolean.valueOf(s));
-                        continue;
-                    }
-
-                    if (fieldType.equals(LocalDate.class)) {
-                        for (DateTimeFormatter f : DATE_TIME_SETTINGS.localDateParsers) {
-                            try {
-                                list.add(LocalDate.parse(s, f));
-                                break;
-                            } catch (Exception ignore) {
-                            }
-                        }
-                        if (list.size() == i) list.add(value); // fallback si no parseó
-                        continue;
-                    }
-
-                    if (fieldType.equals(LocalDateTime.class)) {
-                        boolean parsed = false;
-                        for (DateTimeFormatter f : DATE_TIME_SETTINGS.localDateTimeParsers) {
-                            try {
-                                list.add(LocalDateTime.parse(s, f));
-                                parsed = true;
-                                break;
-                            } catch (Exception ignore) {
-                            }
-                        }
-                        if (!parsed) list.add(value);
-                        continue;
-                    }
-
-                    // Con zona: ISO con offset, o los formatos de LocalDateTime/LocalDate en la zona configurada.
-                    if (fieldType.equals(OffsetDateTime.class) || fieldType.equals(ZonedDateTime.class)) {
-                        ZonedDateTime zdt = tryParseZoned(s, i);
-                        if (zdt == null) {
-                            list.add(value); // fallback si no parseó
-                        } else {
-                            list.add(fieldType.equals(OffsetDateTime.class) ? zdt.toOffsetDateTime() : zdt);
-                        }
-                        continue;
-                    }
-
-                    if (fieldType.equals(Instant.class)) {
-                        try {
-                            long epoch = Long.parseLong(s);
-                            list.add(Instant.ofEpochMilli(epoch));
-                        } catch (NumberFormatException nfe) {
-                            ZonedDateTime zdt = tryParseZoned(s, i);
-                            list.add(zdt != null ? zdt.toInstant() : value);
-                        }
-                        continue;
-                    }
-
-                    if (fieldType.equals(Date.class)) {
-                        Date dt = tryParseDate(s, i);
-                        list.add(dt != null ? dt : value);
-                        continue;
-                    }
-
-                    if (Enum.class.isAssignableFrom(fieldType)) {
-                        @SuppressWarnings("unchecked")
-                        Class<? extends Enum> enumType = (Class<? extends Enum>) fieldType;
-                        list.add(Enum.valueOf(enumType, s.trim()));
-                        continue;
-                    }
-
-                    list.add(value);
-                } catch (Exception e) {
-                    LOG.log(Level.FINE, "No se pudo castear el valor '" + s + "' a " + fieldType.getName(), e);
-                    list.add(value);
-                }
+                list.add(convertir(fieldType, value, s, i));
             }
             return list;
         }
+
+        private Object convertir(Class<?> fieldType, Object value, String s, int i) {
+            try {
+                Object v = convertirOnull(fieldType, value, s, i);
+                if (v == null) {
+                    throw new ValorNoConvertibleException("valor no convertible a " + fieldType.getSimpleName());
+                }
+                return v;
+            } catch (ValorNoConvertibleException e) {
+                throw e;
+            } catch (RuntimeException e) {
+                LOG.log(Level.FINE, "No se pudo convertir un valor a " + fieldType.getName(), e);
+                throw new ValorNoConvertibleException("valor no convertible a " + fieldType.getSimpleName());
+            }
+        }
+
+        /** Conversión por tipo; null si no se pudo leer. */
+        private Object convertirOnull(Class<?> fieldType, Object value, String s, int i) {
+            if (fieldType.equals(String.class)) {
+                return normalize(s);
+            }
+            if (fieldType.isInstance(value)) {
+                return value; // desde Java ya viene con su tipo (Date, LocalDate, enum...)
+            }
+            if (fieldType.equals(Character.class) || fieldType.equals(char.class)) {
+                String c = normalize(s);
+                return c.length() == 1 ? c.charAt(0) : null;
+            }
+            if (fieldType.equals(BigDecimal.class)) return new BigDecimal(s.trim());
+            if (fieldType.equals(BigInteger.class)) return new BigInteger(s.trim());
+            if (fieldType.equals(Long.class) || fieldType.equals(long.class)) return Long.valueOf(s.trim());
+            if (fieldType.equals(Integer.class) || fieldType.equals(int.class)) return Integer.valueOf(s.trim());
+            if (fieldType.equals(Short.class) || fieldType.equals(short.class)) return Short.valueOf(s.trim());
+            if (fieldType.equals(Byte.class) || fieldType.equals(byte.class)) return Byte.valueOf(s.trim());
+            if (fieldType.equals(Double.class) || fieldType.equals(double.class)) return Double.valueOf(s.trim());
+            if (fieldType.equals(Float.class) || fieldType.equals(float.class)) return Float.valueOf(s.trim());
+            if (fieldType.equals(Boolean.class) || fieldType.equals(boolean.class)) {
+                String b = s.trim();
+                if ("true".equalsIgnoreCase(b)) return Boolean.TRUE;
+                if ("false".equalsIgnoreCase(b)) return Boolean.FALSE;
+                return null;
+            }
+            if (fieldType.equals(LocalDate.class)) {
+                for (DateTimeFormatter f : DATE_TIME_SETTINGS.localDateParsers) {
+                    try {
+                        return LocalDate.parse(s.trim(), f);
+                    } catch (DateTimeException ignore) {
+                        LOG.log(Level.FINEST, "No es LocalDate con " + f);
+                    }
+                }
+                return null;
+            }
+            if (fieldType.equals(LocalDateTime.class)) {
+                for (DateTimeFormatter f : DATE_TIME_SETTINGS.localDateTimeParsers) {
+                    try {
+                        return LocalDateTime.parse(s.trim(), f);
+                    } catch (DateTimeException ignore) {
+                        LOG.log(Level.FINEST, "No es LocalDateTime con " + f);
+                    }
+                }
+                return null;
+            }
+            if (fieldType.equals(LocalTime.class)) return LocalTime.parse(s.trim());
+            // Con zona: ISO con offset, o los formatos de LocalDateTime/LocalDate en la zona configurada.
+            if (fieldType.equals(OffsetDateTime.class) || fieldType.equals(ZonedDateTime.class)) {
+                ZonedDateTime zdt = tryParseZoned(s.trim(), i);
+                if (zdt == null) return null;
+                return fieldType.equals(OffsetDateTime.class) ? zdt.toOffsetDateTime() : zdt;
+            }
+            if (fieldType.equals(Instant.class)) {
+                if (esEpoch(s.trim())) return Instant.ofEpochMilli(Long.parseLong(s.trim()));
+                ZonedDateTime zdt = tryParseZoned(s.trim(), i);
+                return zdt != null ? zdt.toInstant() : null;
+            }
+            if (fieldType.equals(java.sql.Timestamp.class)) {
+                Date dt = value instanceof Date ? (Date) value : tryParseDate(s.trim(), i);
+                return dt == null ? null : new java.sql.Timestamp(dt.getTime());
+            }
+            if (fieldType.equals(java.sql.Date.class)) {
+                Date dt = value instanceof Date ? (Date) value : tryParseDate(s.trim(), i);
+                return dt == null ? null : new java.sql.Date(dt.getTime());
+            }
+            if (fieldType.equals(Date.class)) {
+                return value instanceof Date ? value : tryParseDate(s.trim(), i);
+            }
+            if (fieldType.equals(UUID.class)) return UUID.fromString(s.trim());
+            if (Enum.class.isAssignableFrom(fieldType)) {
+                @SuppressWarnings({"unchecked", "rawtypes"})
+                Class<? extends Enum> enumType = (Class<? extends Enum>) fieldType;
+                return Enum.valueOf(enumType, s.trim());
+            }
+            // Tipo sin conversión: solo si el valor ya es de ese tipo.
+            return fieldType.isInstance(value) ? value : null;
+        }
+
 
         @Override
         public String toString() {
@@ -708,6 +718,20 @@ public class BusquedaModel implements Serializable {
                 LOG.log(Level.FINE, "Error al obtener valor para like (contains)", e);
             }
             return null;
+        }
+
+        /** Patrón contiene (%v%) de cada valor no nulo, con % y _ escapados; vacío si no hay valores. */
+        @JsonIgnore
+        public List<String> getValuesLikes() {
+            List<String> out = new ArrayList<>();
+            if (values != null) {
+                for (Object v : values) {
+                    if (v != null && !"null".equalsIgnoreCase(v.toString())) {
+                        out.add(likePattern(v.toString(), "%", "%"));
+                    }
+                }
+            }
+            return out;
         }
 
         @JsonIgnore
@@ -814,13 +838,24 @@ public class BusquedaModel implements Serializable {
                 }
 
                 public Builder addLocalDatePattern(String pattern) {
-                    localDateParsers.add(DateTimeFormatter.ofPattern(pattern));
+                    localDateParsers.add(estricto(pattern));
                     return this;
                 }
 
                 public Builder addLocalDateTimePattern(String pattern) {
-                    localDateTimeParsers.add(DateTimeFormatter.ofPattern(pattern));
+                    localDateTimeParsers.add(estricto(pattern));
                     return this;
+                }
+
+                /** Formato sin fechas imposibles (30 de febrero); el año 'y' pasa a 'u' fuera de comillas. */
+                private static DateTimeFormatter estricto(String pattern) {
+                    StringBuilder sb = new StringBuilder(pattern.length());
+                    boolean literal = false;
+                    for (char ch : pattern.toCharArray()) {
+                        if (ch == '\'') literal = !literal;
+                        sb.append(!literal && ch == 'y' ? 'u' : ch);
+                    }
+                    return DateTimeFormatter.ofPattern(sb.toString()).withResolverStyle(java.time.format.ResolverStyle.STRICT);
                 }
 
                 public Builder likeEscape(char escape) {

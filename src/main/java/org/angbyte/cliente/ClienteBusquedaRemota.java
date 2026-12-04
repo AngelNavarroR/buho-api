@@ -40,6 +40,8 @@ import java.util.function.Function;
 public final class ClienteBusquedaRemota<T> {
 
     private static final Logger LOG = LoggerFactory.getLogger(ClienteBusquedaRemota.class);
+    /** Páginas que se piden como máximo por lote de claves cuando las páginas llegan llenas. */
+    static final int MAX_PAGINAS_POR_LOTE = 10;
     /** Mensaje por omisión cuando el servicio no responde. */
     public static final String MSG_SIN_SERVICIO = "El servicio remoto no responde. Intente de nuevo en unos minutos.";
     /** Header con el total de filas que devuelve {@code findBy/page}. */
@@ -149,16 +151,32 @@ public final class ClienteBusquedaRemota<T> {
         }
         for (int i = 0; i < faltan.size(); i += lote) {
             List<String> parte = faltan.subList(i, Math.min(i + lote, faltan.size()));
-            BusquedaModel q = BusquedaModel.builder(entidad)
-                    .whereCondition(campoClave, BusquedaModel.WhereCondition.in(new ArrayList<>(parte), false, false))
-                    .first(0).pageSize(parte.size() * 2)
-                    .build();
+            int tamPagina = parte.size() * 2;
             Map<String, T> halladas = new HashMap<>();
-            for (T f : buscar(q).filas()) {
-                String v = f == null ? null : clave.apply(f);
-                if (v != null && !v.isBlank()) {
-                    halladas.putIfAbsent(v.trim(), f);
+            // Si una página llega llena puede haber más filas (claves repetidas): se pide la
+            // siguiente, hasta MAX_PAGINAS_POR_LOTE. Si aun así queda llena, el resultado está
+            // truncado y las claves no halladas no se guardan como ausentes.
+            boolean truncado = true;
+            for (int pagina = 0; pagina < MAX_PAGINAS_POR_LOTE; pagina++) {
+                BusquedaModel q = BusquedaModel.builder(entidad)
+                        .whereCondition(campoClave, BusquedaModel.WhereCondition.in(new ArrayList<>(parte), false, false))
+                        .first(pagina * tamPagina).pageSize(tamPagina)
+                        .build();
+                List<T> filas = buscar(q).filas();
+                for (T f : filas) {
+                    String v = f == null ? null : clave.apply(f);
+                    if (v != null && !v.isBlank()) {
+                        halladas.putIfAbsent(v.trim(), f);
+                    }
                 }
+                if (filas.size() < tamPagina) {
+                    truncado = false;
+                    break;
+                }
+            }
+            if (truncado) {
+                LOG.warn("[BusquedaRemota] {} lote de {} claves truncado tras {} paginas; las no halladas no se guardan como ausentes",
+                        entidad, parte.size(), MAX_PAGINAS_POR_LOTE);
             }
             if (conCache && cache.size() > cacheMax) {
                 cache.clear();
@@ -166,7 +184,7 @@ public final class ClienteBusquedaRemota<T> {
             long vence = System.currentTimeMillis();
             for (String v : parte) {
                 T f = halladas.get(v);
-                if (conCache) {
+                if (conCache && (f != null || !truncado)) {
                     cache.put(v, new Entrada<>(f, vence + (f != null ? vigenciaMs : vigenciaAusenteMs)));
                 }
                 if (f != null) {

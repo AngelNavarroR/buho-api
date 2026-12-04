@@ -44,6 +44,9 @@ public final class AvisoIndice {
      */
     private static final ConcurrentHashMap<String, Sugerencia> SUGERENCIAS = new ConcurrentHashMap<>();
 
+    /** Tope de entradas de cada mapa: al llegar, YA_AVISADO se vacía y SUGERENCIAS deja de crecer. */
+    static final int MAX_ENTRADAS = 10_000;
+
     /** Una falta de indice detectada: donde, con que, cuanto tardo y cuantas veces ha pasado. */
     public static final class Sugerencia {
         private final String tabla;
@@ -140,8 +143,12 @@ public final class AvisoIndice {
                 return;
             }
             String tablaCompleta = (esquema == null ? tabla : esquema + "." + tabla);
+            // La clave lleva qué columnas tienen valor fijo, no los valores del cliente.
             String clave = tablaCompleta + "|" + columnasEq + "|" + columnasOrden
-                    + "|" + (valorFijo == null ? "" : valorFijo.values().toString());
+                    + "|" + (valorFijo == null ? "" : new java.util.TreeSet<>(valorFijo.keySet()).toString());
+            if (YA_AVISADO.size() >= MAX_ENTRADAS) {
+                YA_AVISADO.clear();
+            }
             if (YA_AVISADO.putIfAbsent(clave, Boolean.TRUE) != null) {
                 // Ya se reviso esta combinacion: no se vuelve al catalogo, pero si ya estaba
                 // marcada como falta de indice se anota que ha vuelto a pasar (y lo que tardo).
@@ -196,17 +203,26 @@ public final class AvisoIndice {
                         + " (" + String.join(", ", necesarias) + ");";
             }
 
-            SUGERENCIAS.put(clave, new Sugerencia(tablaCompleta,
-                    new ArrayList<>(columnasEq), new ArrayList<>(columnasOrden), sqlSugerido, millis));
+            if (SUGERENCIAS.size() < MAX_ENTRADAS) {
+                SUGERENCIAS.put(clave, new Sugerencia(tablaCompleta,
+                        new ArrayList<>(columnasEq), new ArrayList<>(columnasOrden), sqlSugerido, millis));
+            }
 
+            // En el log, el índice parcial va sin los valores del filtro (pueden ser datos).
+            String sqlLog = cabeParcial
+                    ? "CREATE INDEX CONCURRENTLY " + nombreDeIndice(tabla, List.of("parcial"), columnasOrden)
+                      + "\n        ON " + tablaCompleta + " (" + String.join(", ", columnasOrden) + ")"
+                      + "\n     WHERE " + String.join(" = ? AND ", valorFijo.keySet()) + " = ?;"
+                    : sqlSugerido;
             LOG.log(Level.WARNING,
                     "Busqueda lenta ({0} ms) sobre {1}: no hay indice que case con el filtro y el"
                             + " orden. Filtra por {2} y ordena por {3}, asi que la base ordena TODAS"
                             + " las filas que pasan el filtro para devolver una pagina."
                             + " Indice que lo resolveria:\n{4}\n"
                             + "  (comprobar antes con EXPLAIN: un indice se paga en cada insert de"
-                            + " la tabla, por eso se propone PARCIAL cuando se conoce el valor)",
-                    new Object[]{millis, tablaCompleta, columnasEq, columnasOrden, sqlSugerido});
+                            + " la tabla, por eso se propone PARCIAL cuando se conoce el valor;"
+                            + " el SQL con los valores esta en AvisoIndice.sugerencias())",
+                    new Object[]{millis, tablaCompleta, columnasEq, columnasOrden, sqlLog});
         } catch (Exception e) {
             LOG.log(Level.FINE, "No se pudo revisar los indices de " + tabla, e);
         }

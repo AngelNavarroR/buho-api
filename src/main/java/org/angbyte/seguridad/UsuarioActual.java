@@ -23,12 +23,16 @@ public final class UsuarioActual {
         return usuario instanceof String nombre && !nombre.isBlank() ? nombre.trim() : null;
     }
 
-    /** Usuario del token verificado; con el filtro apagado cae al encabezado {@code user}. Nulo sin petición. */
+    /**
+     * Usuario del token verificado; con el filtro apagado ({@code buho.seguridad.exigir-token=false}) toma el
+     * encabezado {@code user}, que manda el cliente y nadie comprueba. Nulo sin petición.
+     * Para auditoría o permisos use {@link #verificado(HttpServletRequest)}.
+     */
     public static String de(HttpServletRequest request) {
         return de(request, "user");
     }
 
-    /** Igual que {@link #de(HttpServletRequest)} pero cae al {@code encabezado} indicado (nulo = sin respaldo). */
+    /** Igual que {@link #de(HttpServletRequest)} pero cae al {@code encabezado} indicado (nulo = sin respaldo); no apto para auditoría. */
     public static String de(HttpServletRequest request, String encabezado) {
         if (request == null) {
             return null;
