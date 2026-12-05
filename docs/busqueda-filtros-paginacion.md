@@ -480,9 +480,17 @@ Respuesta: `[{ "id": 1, "nombre": "...", "precio": 1200.00 }, ...]` con solo los
 
 ## Errores 409 y 403
 
-Un error responde sin cuerpo y con el motivo en la cabecera `error`. El motivo nombra la entidad, el campo y el
-comparador, nunca los valores enviados. Desde 1.0.22, un error que no es de la petición (base caída, tiempo agotado)
-responde «Error al procesar <ruta> (<Excepción>)» y el detalle queda en el log.
+Todos los endpoints (`/findBy`, `/findBy/page`, `/findBy/count`, `/findBy/exists`, `/findBy/max`, `/save/entiti`,
+`/save/entiti/map` y `/eliminar/entiti`) responden ante un `409` o `403` **sin cuerpo** y con el motivo en la cabecera
+HTTP `error`, siempre en una sola línea limpia **sin stacktrace ni saltos de línea**:
+
+- **Error de petición o filtro (`FiltroInvalidoException`, 409):** la cabecera `error` incluye el mensaje de la excepción
+  (nombra la entidad, el campo y el comparador, nunca los valores enviados).
+- **Operación no permitida (`OperacionNoPermitidaException`, 403):** la cabecera `error` indica el motivo de la
+  restricción configurada.
+- **Error interno o de base de datos (409):** desde 1.0.22 la cabecera `error` responde
+  «Error al procesar <ruta> (<Excepción>)» (sin stacktrace) y la traza completa queda registrada únicamente en el log del
+  servidor.
 
 | Estado | Causa | Cómo corregirla |
 |--------|-------|-----------------|
