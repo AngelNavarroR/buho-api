@@ -140,7 +140,14 @@ que no existe responden 409 y no se borra nada (antes respondía `estado: true` 
 
 ## Errores
 
-Desde 1.0.22 los tres endpoints responden con el motivo en la cabecera `error` y revierten la transacción:
+Desde 1.0.22 los tres endpoints (`/save/entiti`, `/save/entiti/map` y `/eliminar/entiti`) responden ante un error `409` o
+`403` **sin cuerpo**, revierten la transacción y devuelven el motivo en la cabecera HTTP `error`, siempre en una sola
+línea limpia **sin stacktrace ni saltos de línea**:
+
+- En errores de entrada o validación estructural (`FiltroInvalidoException`, `409`), la cabecera `error` contiene el
+  mensaje de error limpio (por ejemplo, entidad inexistente, campo no editable o id inexistente).
+- En errores de base de datos o inesperados (`409`), la cabecera `error` devuelve
+  «Error al procesar <ruta> (<Excepción>)» y el stacktrace completo queda solo en el log del servidor.
 
 | Estado | Causa |
 |--------|-------|

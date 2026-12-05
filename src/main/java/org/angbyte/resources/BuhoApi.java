@@ -48,7 +48,7 @@ public class BuhoApi {
             result = this.service.findAllDinamic(data);
             Utilities.logs(this, data, request, result);
         } catch (Exception e) {
-            return error(request.getRequestURI(), data, e);
+            return error(request != null && request.getRequestURI() != null ? request.getRequestURI() : "/findBy", data, e);
         }
         return new ResponseEntity<>(result, headers, HttpStatus.OK);
     }
@@ -165,7 +165,10 @@ public class BuhoApi {
             mensaje = "Error al procesar " + ruta + " (" + causaRaiz(e).getClass().getSimpleName() + ")";
             LOG.log(Level.SEVERE, ruta + ": " + Utilities.describir(data), e);
         }
-        headers.add("error", mensaje == null ? "" : mensaje.replaceAll("[\\r\\n]+", " "));
+        if (mensaje == null || mensaje.isBlank()) {
+            mensaje = "Error al procesar " + ruta + " (" + causaRaiz(e).getClass().getSimpleName() + ")";
+        }
+        headers.add("error", mensaje.replaceAll("[\\r\\n\\t]+", " ").trim());
         return new ResponseEntity<>(headers, estado);
     }
 
