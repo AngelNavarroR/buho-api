@@ -797,6 +797,10 @@ q.setGroupsBy(List.of("producto.codigo"));
 | `like(v)` | `LIKE` (`%v%`) |
 | `isNull()` / `isNotNull()` | `IS_NULL` / `IS_NOT_NULL` |
 | `gte(v)` | `GE` (= `GTE` desde 1.0.20; en 1.0.19 se evalúa como igualdad: use `new WhereCondition("GTE", List.of(v))`) |
+| `lte(v)` | `LE` (= `LTE`) |
+| `lt(v)` | `LT` |
+| `gt(v)` | `GT` |
+| `ne(v)` | `NE` |
 
 ---
 
