@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build:
-    name: Java ${{ matrix.java }} (Boot 3.2, piso de compatibilidad)
+    name: Java ${{ matrix.java }} (Boot 3.3, piso de compatibilidad)
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

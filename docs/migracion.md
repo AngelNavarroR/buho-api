@@ -38,7 +38,7 @@ rigor. Revise estos puntos, en este orden.
 
 La librería ya no fija versiones de Spring ni trae Logback, Guava, MapStruct, Tomcat ni SnakeYAML.
 
-- Use Spring Boot 3.2 o superior, con `spring-boot-starter-web` y `spring-boot-starter-data-jpa`.
+- Use Spring Boot 3.3 o superior, con `spring-boot-starter-web` y `spring-boot-starter-data-jpa`.
 - Si la aplicación usaba Guava o MapStruct sin declararlos (le llegaban por buho-api), declárelos en su pom.
 - Si usa `resolverDto` con MapStruct, declare `org.mapstruct:mapstruct` y su procesador de anotaciones.
 - La librería ya no trae `application.yml` ni `JacksonConfig`. Si la aplicación escaneaba el paquete `org.angbyte`

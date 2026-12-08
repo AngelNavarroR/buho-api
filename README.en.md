@@ -30,7 +30,7 @@ or a controller for every screen: send the entity name and the filters, and buho
 | Component | Version |
 |-----------|---------|
 | Java | 17 or later (compiled with `release 17`) |
-| Spring Boot | 3.2 or later (built against 3.2.5, also tested with 3.5). The library does not pin Spring versions: it uses your application's. |
+| Spring Boot | 3.3 or later (built against 3.3.13, also tested with 3.5). The library does not pin Spring versions: it uses your application's. |
 | JPA / Hibernate | Jakarta Persistence 3, Hibernate 6 |
 | Web | Spring MVC servlet (`spring-boot-starter-web`, provided by your application) |
 | Database | Any database supported by Hibernate. The paginated-count cache and the missing-index warning use PostgreSQL catalogs. |

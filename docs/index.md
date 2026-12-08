@@ -13,7 +13,7 @@ repositorio ni un controlador por pantalla.
 
 ## 1. Añadir la dependencia
 
-Requisitos: Java 17+, Spring Boot 3.2 o superior con Spring MVC (`spring-boot-starter-web`) y Spring Data JPA
+Requisitos: Java 17+, Spring Boot 3.3 o superior con Spring MVC (`spring-boot-starter-web`) y Spring Data JPA
 (`spring-boot-starter-data-jpa`). La librería no fija versiones de Spring: usa las de la aplicación.
 
 ```xml

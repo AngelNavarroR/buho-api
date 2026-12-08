@@ -8,6 +8,8 @@ vieja. Las versiones anteriores a 1.0.16 se reconstruyeron comparando las fuente
 - El builder de `BusquedaModel` admite `seek(Boolean)` y `groupsBy(String...)`. `pageSize(Boolean)` queda
   obsoleto; use `distinct(Boolean)` para configurar `distinct`.
 - Fábricas `WhereCondition.lte`, `lt`, `gt` y `ne` para crear condiciones de comparación desde Java.
+- Piso de compatibilidad subido a Spring Boot 3.3 (se compila contra 3.3.13). Con 3.2, una prueba de autoconfiguración
+  fallaba a ratos en el CI por un error de CGLIB de Spring 6.1 al crear proxies.
 
 ## 1.0.23 (2026-12-04)
 

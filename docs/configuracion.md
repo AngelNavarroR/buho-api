@@ -190,4 +190,4 @@ aplicación declara su propio bean de ese tipo, se usa el suyo. El filtro de tok
 La autoconfiguración solo se activa en aplicaciones web servlet con Spring MVC y con un `EntityManagerFactory` (JPA)
 en el contexto. Desde 1.0.22 la librería no trae `application.yml` ni configuración de Jackson propia: no cambia la
 configuración de la aplicación. Tampoco fija versiones de Spring, Logback ni MapStruct; los aporta la aplicación
-(Spring Boot 3.2 o superior).
+(Spring Boot 3.3 o superior).

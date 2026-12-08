@@ -30,7 +30,7 @@ repositorio ni un controlador por pantalla: se manda el nombre de la entidad y l
 | Componente | Versión |
 |------------|---------|
 | Java | 17 o superior (se compila con `release 17`) |
-| Spring Boot | 3.2 o superior (se compila contra 3.2.5 y se prueba también con 3.5). La librería no fija versiones de Spring: usa las de la aplicación. |
+| Spring Boot | 3.3 o superior (se compila contra 3.3.13 y se prueba también con 3.5). La librería no fija versiones de Spring: usa las de la aplicación. |
 | JPA / Hibernate | Jakarta Persistence 3, Hibernate 6 |
 | Servidor web | Spring MVC servlet (`spring-boot-starter-web`, lo aporta la aplicación) |
 | Base de datos | Cualquiera soportada por Hibernate. La caché del total y el aviso de índices usan PostgreSQL. |
