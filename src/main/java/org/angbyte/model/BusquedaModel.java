@@ -955,11 +955,13 @@ public class BusquedaModel implements Serializable {
         }
 
         /**
-         * Sets the distinct flag for the page size configuration in the underlying model.
+         * Sets the distinct flag in the underlying model.
          *
          * @param distinct a Boolean value indicating whether the results should be distinct
          * @return the Builder instance, enabling method chaining
+         * @deprecated Use {@link #distinct(Boolean)} instead.
          */
+        @Deprecated
         public Builder pageSize(Boolean distinct) {
             b.setDistinct(distinct);
             return this;
@@ -1029,6 +1031,17 @@ public class BusquedaModel implements Serializable {
         }
 
         /**
+         * Sets the fields used for grouping.
+         *
+         * @param groupsBy the grouping fields, or null to clear them
+         * @return the Builder instance, enabling method chaining
+         */
+        public Builder groupsBy(String... groupsBy) {
+            b.setGroupsBy(groupsBy == null ? null : Arrays.asList(groupsBy));
+            return this;
+        }
+
+        /**
          * Sets the distinct flag in the underlying model to indicate
          * whether the resultant query should only return distinct results.
          *
@@ -1048,6 +1061,17 @@ public class BusquedaModel implements Serializable {
          */
         public Builder unicoResultado(Boolean unicoResultado) {
             b.setUnicoResultado(unicoResultado);
+            return this;
+        }
+
+        /**
+         * Sets whether cursor pagination is enabled.
+         *
+         * @param seek whether to enable cursor pagination
+         * @return the Builder instance, enabling method chaining
+         */
+        public Builder seek(Boolean seek) {
+            b.setSeek(seek);
             return this;
         }
 

@@ -19,6 +19,65 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class BuhoUnitTest {
 
+    @Test
+    @DisplayName("Builder configura seek, grupos y cursor en una cadena")
+    void testBuilderSeekGroupsByAndCursor() {
+        BusquedaModel model = BusquedaModel.builder("Pedido")
+                .seek(true)
+                .groupsBy("estado", "cliente")
+                .cursorField("id")
+                .cursorDirection("ASC")
+                .cursorValue(12L)
+                .cursorIdValue(13L)
+                .pageSize(20)
+                .build();
+
+        assertEquals(Boolean.TRUE, model.getSeek());
+        assertEquals(List.of("estado", "cliente"), model.getGroupsBy());
+        assertEquals("id", model.getCursorField());
+        assertEquals("ASC", model.getCursorDirection());
+        assertEquals(12L, model.getCursorValue());
+        assertEquals(13L, model.getCursorIdValue());
+        assertEquals(20, model.getPageSize());
+    }
+
+    @Test
+    @DisplayName("Builder conserva los valores por defecto y acepta seek false o null")
+    void testBuilderSeekDefaultsAndValues() {
+        BusquedaModel defaults = BusquedaModel.builder("Pedido").build();
+        assertNull(defaults.getSeek());
+        assertNull(defaults.getGroupsBy());
+        assertNull(defaults.getPageSize());
+        assertEquals(Boolean.TRUE, defaults.getDistinct());
+        assertEquals(Boolean.FALSE, BusquedaModel.builder("Pedido").seek(false).build().getSeek());
+        assertNull(BusquedaModel.builder("Pedido").seek(true).seek(null).build().getSeek());
+    }
+
+    @Test
+    @DisplayName("Builder configura grupos con uno, ninguno o null")
+    void testBuilderGroupsByValues() {
+        assertEquals(List.of("estado"), BusquedaModel.builder("Pedido").groupsBy("estado").build().getGroupsBy());
+        assertEquals(List.of(), BusquedaModel.builder("Pedido").groupsBy().build().getGroupsBy());
+        assertNull(BusquedaModel.builder("Pedido").groupsBy("estado").groupsBy((String[]) null).build().getGroupsBy());
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    @DisplayName("pageSize Boolean conserva distinct y pageSize Integer conserva el tamaño")
+    void testBuilderPageSizeAndDistinctCompatibility() throws NoSuchMethodException {
+        BusquedaModel model = BusquedaModel.builder("Pedido")
+                .pageSize(25)
+                .pageSize(Boolean.FALSE)
+                .build();
+        assertEquals(25, model.getPageSize());
+        assertEquals(Boolean.FALSE, model.getDistinct());
+        assertEquals(Boolean.TRUE, BusquedaModel.builder("Pedido").pageSize(Boolean.TRUE).build().getDistinct());
+        assertEquals(Boolean.TRUE, BusquedaModel.builder("Pedido").pageSize((Boolean) null).build().getDistinct());
+        assertEquals(Boolean.FALSE, BusquedaModel.builder("Pedido").distinct(false).build().getDistinct());
+        assertEquals(Boolean.TRUE, BusquedaModel.builder("Pedido").distinct(true).build().getDistinct());
+        assertTrue(BusquedaModel.Builder.class.getMethod("pageSize", Boolean.class).isAnnotationPresent(Deprecated.class));
+    }
+
     // ═══════════════════════════════════════════════════
     // TEST 1: Estructura del cache corregida
     // ═══════════════════════════════════════════════════

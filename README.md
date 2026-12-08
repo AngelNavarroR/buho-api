@@ -176,6 +176,9 @@ Todos son `POST` con cuerpo JSON. Ruta base `buho.path` (por omisión `/filters`
 | `functions`, `groupsBy` | Funciones SQL y GROUP BY. |
 | `seek`, `cursorField`, `cursorDirection`, `cursorValue`, `cursorIdValue` | Paginación por cursor. |
 
+Desde Java, el builder admite `seek(Boolean)` y `groupsBy(String...)`. Para configurar `distinct`, use
+`distinct(Boolean)`: `pageSize(Boolean)` está obsoleto; `pageSize(Integer)` sigue fijando el tamaño de página.
+
 ### Comparadores de `WhereCondition`
 
 `{"comparador": "...", "values": [...], "upper": true, "trim": true}`
