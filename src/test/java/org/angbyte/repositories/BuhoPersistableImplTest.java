@@ -437,6 +437,30 @@ class BuhoPersistableImplTest {
         assertEquals(soloP2, clavesPredio(repo, BusquedaModel.WhereCondition.gte(soloP2.get(0))));
     }
 
+    @Test
+    @DisplayName("FÁBRICAS: lte, lt, gt y ne equivalen a sus comparadores")
+    void testFabricasComparadores() throws Exception {
+        BuhoPersistableImpl<Object> repo = newRepo();
+        String p1 = "10010111009023000000000";
+        String p2 = "10010111009024000000000";
+
+        comprobarFabrica(repo, "LTE", p1, BusquedaModel.WhereCondition.lte(p1), List.of(p1));
+        comprobarFabrica(repo, "LTE", p2, BusquedaModel.WhereCondition.lte(p2), List.of(p1, p2));
+        comprobarFabrica(repo, "LT", p1, BusquedaModel.WhereCondition.lt(p1), List.of());
+        comprobarFabrica(repo, "LT", p2, BusquedaModel.WhereCondition.lt(p2), List.of(p1));
+        comprobarFabrica(repo, "GT", p1, BusquedaModel.WhereCondition.gt(p1), List.of(p2));
+        comprobarFabrica(repo, "GT", p2, BusquedaModel.WhereCondition.gt(p2), List.of());
+        comprobarFabrica(repo, "NE", p1, BusquedaModel.WhereCondition.ne(p1), List.of(p2));
+        comprobarFabrica(repo, "NE", p2, BusquedaModel.WhereCondition.ne(p2), List.of(p1));
+    }
+
+    private void comprobarFabrica(BuhoPersistableImpl<Object> repo, String op, Object valor,
+                                  BusquedaModel.WhereCondition atajo, List<String> esperado) throws Exception {
+        List<String> manual = clavesPredio(repo, new BusquedaModel.WhereCondition(op, List.of(valor)));
+        assertEquals(esperado, manual, op + " manual");
+        assertEquals(manual, clavesPredio(repo, atajo), op + " fábrica");
+    }
+
     // ═══════════════════════════════════════════════════
     // 1.0.21: OffsetDateTime con formatos locales y filtros inválidos
     // ═══════════════════════════════════════════════════

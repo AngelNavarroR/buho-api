@@ -180,6 +180,9 @@ Todos son `POST` con cuerpo JSON. Ruta base `buho.path` (por omisión `/filters`
 
 `{"comparador": "...", "values": [...], "upper": true, "trim": true}`
 
+Desde Java, las fábricas `WhereCondition.lte(v)`, `lt(v)`, `gt(v)` y `ne(v)` crean condiciones
+de comparación con un valor. Consulte todas las fábricas en [búsqueda y filtros](docs/busqueda-filtros-paginacion.md).
+
 | Comparador | SQL | | Comparador | SQL |
 |------------|-----|-|------------|-----|
 | `EQ` | `=` | | `IN` / `NOT_IN` | `IN (...)` / `NOT IN (...)` |

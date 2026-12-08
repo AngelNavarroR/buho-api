@@ -412,6 +412,34 @@ public class BusquedaModel implements Serializable {
             return wc;
         }
 
+        public static WhereCondition lte(Object value) {
+            WhereCondition wc = new WhereCondition();
+            wc.setComparador(ComparatorOp.LE.name());
+            wc.setValues(List.of(value));
+            return wc;
+        }
+
+        public static WhereCondition lt(Object value) {
+            WhereCondition wc = new WhereCondition();
+            wc.setComparador(ComparatorOp.LT.name());
+            wc.setValues(List.of(value));
+            return wc;
+        }
+
+        public static WhereCondition gt(Object value) {
+            WhereCondition wc = new WhereCondition();
+            wc.setComparador(ComparatorOp.GT.name());
+            wc.setValues(List.of(value));
+            return wc;
+        }
+
+        public static WhereCondition ne(Object value) {
+            WhereCondition wc = new WhereCondition();
+            wc.setComparador(ComparatorOp.NE.name());
+            wc.setValues(List.of(value));
+            return wc;
+        }
+
         public static WhereCondition isNotNull() {
             WhereCondition wc = new WhereCondition();
             wc.setComparador(ComparatorOp.IS_NOT_NULL.name());
