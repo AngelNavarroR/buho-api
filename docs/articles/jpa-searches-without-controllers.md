@@ -15,7 +15,7 @@ every time.
 
 **Buho API** is a Spring Boot 3 library that does it another way. It exposes one set of `POST` endpoints. Each request
 carries the **JPA entity name** and the **filters as JSON**, and the library builds the query with the JPA Criteria
-API. This post covers what it solves, how to use it with version 1.0.22 and, above all, when **not** to use it.
+API. This post covers what it solves, how to use it with version 1.0.23 and, above all, when **not** to use it.
 
 ## What it does (and what it doesn't)
 
@@ -43,7 +43,7 @@ does not pin Spring versions: it uses your application's.
 <dependency>
     <groupId>io.github.angelnavarror</groupId>
     <artifactId>buho-api</artifactId>
-    <version>1.0.22</version>
+    <version>1.0.23</version>
 </dependency>
 ```
 
@@ -308,7 +308,7 @@ tool.
 ## Try it
 
 - Code and docs: <https://github.com/AngelNavarroR/buho-api> (English README: `README.en.md`; the full docs are in Spanish)
-- Maven Central: `io.github.angelnavarror:buho-api:1.0.22`
+- Maven Central: `io.github.angelnavarror:buho-api:1.0.23`
 - License: Apache 2.0
 
 If you try it, I mainly want criticism: what is missing before you'd use it, what looks risky, and what behaviour
