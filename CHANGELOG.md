@@ -5,6 +5,8 @@ vieja. Las versiones anteriores a 1.0.16 se reconstruyeron comparando las fuente
 
 ## Sin publicar
 
+- El builder de `BusquedaModel` admite `seek(Boolean)` y `groupsBy(String...)`. `pageSize(Boolean)` queda
+  obsoleto; use `distinct(Boolean)` para configurar `distinct`.
 - Fábricas `WhereCondition.lte`, `lt`, `gt` y `ne` para crear condiciones de comparación desde Java.
 
 ## 1.0.23 (2026-12-04)

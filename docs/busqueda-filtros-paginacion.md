@@ -759,33 +759,36 @@ BusquedaModel q = BusquedaModel.builder("Producto")
 
 ### Paginación por cursor
 
-El builder no tiene `seek(...)`: se activa con el setter.
+Active la paginación por cursor con `seek(true)`.
 
 ```java
 BusquedaModel q = BusquedaModel.builder("Pedido")
         .where("estado", "ENVIADO")
         .order("id", "ASC")
+        .seek(true)
         .cursorField("id")
         .cursorDirection("ASC")
         .cursorValue(ultimoId)
         .cursorIdValue(ultimoId)
         .pageSize(50)
         .build();
-q.setSeek(true);
 ```
 
 ### Funciones con GROUP BY
 
-El builder no tiene `groupsBy(...)`: se usa el setter.
+Indique los campos de agrupación con `groupsBy(...)`.
 
 ```java
 BusquedaModel q = BusquedaModel.builder("LineaPedido")
         .functions("producto.codigo", "producto.codigo")
         .functions("sum", "cantidad")
         .where("pedido.estado", "ENTREGADO")
+        .groupsBy("producto.codigo")
         .build();
-q.setGroupsBy(List.of("producto.codigo"));
 ```
+
+Para configurar `distinct`, use `distinct(Boolean)`. El método `pageSize(Boolean)` está obsoleto;
+`pageSize(Integer)` sigue configurando el tamaño de página.
 
 ### Fábricas de `WhereCondition`
 
