@@ -279,7 +279,7 @@ abra un issue público.
 ## Patrocinio
 
 buho-api es software libre: úsela y colabore con issues y pull requests sin pedir permiso. Si le ahorra trabajo y
-quiere apoyar su mantenimiento, puede dejar un aporte en [Ko-fi](https://ko-fi.com/angelnavarror).
+quiere apoyar su mantenimiento, puede patrocinarlo en [GitHub Sponsors](https://github.com/sponsors/AngelNavarroR) o dejar un aporte en [Ko-fi](https://ko-fi.com/angelnavarror).
 
 ## Versiones
 

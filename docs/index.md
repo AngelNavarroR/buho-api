@@ -106,4 +106,4 @@ Detalle en [Cliente de búsqueda remota](cliente-busqueda-remota.md).
 ## Apoyo
 
 buho-api es software libre: úsela y colabore con issues y pull requests. Si quiere apoyar su mantenimiento, puede
-dejar un aporte en [Ko-fi](https://ko-fi.com/angelnavarror).
+patrocinarlo en [GitHub Sponsors](https://github.com/sponsors/AngelNavarroR) o dejar un aporte en [Ko-fi](https://ko-fi.com/angelnavarror).

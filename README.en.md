@@ -250,7 +250,7 @@ All are `POST` with a JSON body, under `buho.path` (default `/filters`).
 ## Sponsorship
 
 buho-api is free software: use it and contribute through issues and pull requests, no permission needed. If it saves
-you work and you'd like to support its maintenance, you can leave a tip on [Ko-fi](https://ko-fi.com/angelnavarror).
+you work and you'd like to support its maintenance, you can sponsor it on [GitHub Sponsors](https://github.com/sponsors/AngelNavarroR) or leave a tip on [Ko-fi](https://ko-fi.com/angelnavarror).
 
 ## License
 
