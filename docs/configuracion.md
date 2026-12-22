@@ -110,6 +110,7 @@ buho:
 | `buho.seguridad.jwt.algoritmos` | lista | `HS512` | `HS256`, `HS384`, `HS512`. |
 | `buho.seguridad.jwt.claim-usuario` | texto | `sub` | Claim con el usuario. |
 | `buho.seguridad.rutas-publicas` | lista | `/actuator/**` | Patrones Ant sin token. Al definirla se reemplaza el valor por omisión: incluya `/actuator/**` si lo necesita. |
+| `buho.seguridad.rutas-sensibles` | lista | (vacío) | Patrones Ant, sin el context-path, de rutas con datos sensibles: el log escribe el patrón y no la URI. |
 | `buho.seguridad.encabezado-token` | texto | `Authorization` | Cabecera del token. |
 | `buho.seguridad.prefijo-token` | texto | `Bearer ` | Prefijo del valor; vacío = sin prefijo. |
 | `buho.seguridad.encabezado-usuario` | texto | `user` | Cabecera con el usuario del token; vacío = no se toca. |

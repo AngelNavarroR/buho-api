@@ -286,6 +286,20 @@ class TokenUsuarioFilterTest {
         assertEquals("/app/a", TokenUsuarioFilter.rutaDe(peticion("/ctx/app/a", "/ctx", "/app", "/a")), "servletPath + pathInfo");
     }
 
+    @Test
+    void rutaSensibleNoEscribeSusDatosEnElLog() {
+        SeguridadTokenProperties p = new SeguridadTokenProperties();
+        p.getJwt().setSecret(SECRETO);
+        p.setRutasSensibles(List.of(" /login/** ", ""));
+        TokenUsuarioFilter filtro = new TokenUsuarioFilter(p, null);
+        for (String uri : List.of("/ctx/login/ana/clave1", "/ctx//login//ana/clave1", "/ctx/login/ana/clave1/x")) {
+            HttpServletRequest r = peticion(uri, "/ctx", uri.substring(4), null);
+            assertEquals("/login/**", filtro.uriParaLog(r, TokenUsuarioFilter.rutaDe(r)), uri);
+        }
+        HttpServletRequest otra = peticion("/ctx/api/x", "/ctx", "/api/x", null);
+        assertEquals("/ctx/api/x", filtro.uriParaLog(otra, TokenUsuarioFilter.rutaDe(otra)), "las demás salen completas");
+    }
+
     private static HttpServletRequest peticion(String uri, String ctx, String servletPath, String pathInfo) {
         return (HttpServletRequest) Proxy.newProxyInstance(HttpServletRequest.class.getClassLoader(),
                 new Class<?>[]{HttpServletRequest.class}, (p, m, a) -> switch (m.getName()) {

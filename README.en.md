@@ -43,14 +43,14 @@ Maven:
 <dependency>
     <groupId>io.github.angelnavarror</groupId>
     <artifactId>buho-api</artifactId>
-    <version>1.0.23</version>
+    <version>1.0.24</version>
 </dependency>
 ```
 
 Gradle:
 
 ```groovy
-implementation 'io.github.angelnavarror:buho-api:1.0.23'
+implementation 'io.github.angelnavarror:buho-api:1.0.24'
 ```
 
 No `@ComponentScan` needed: auto-configuration registers the endpoints under `/filters` (change it with `buho.path`).
@@ -224,6 +224,7 @@ All are `POST` with a JSON body, under `buho.path` (default `/filters`).
 | `buho.seguridad.jwt.audiencia` | empty | When set, the token `aud` must include it. |
 | `buho.seguridad.url-patterns` | `/*` | Servlet URL patterns where the filter is registered. |
 | `buho.seguridad.rutas-publicas` | `/actuator/**` | Ant patterns that skip the token. |
+| `buho.seguridad.rutas-sensibles` | (empty) | Ant patterns whose URI is not written to the log. |
 | `buho.seguridad.encabezado-token` | `Authorization` | Header carrying the token. |
 | `buho.seguridad.prefijo-token` | `Bearer ` | Value prefix; empty = the whole value is the token. |
 | `buho.seguridad.encabezado-usuario` | `user` | Header your controllers see with the token user; empty = untouched. |

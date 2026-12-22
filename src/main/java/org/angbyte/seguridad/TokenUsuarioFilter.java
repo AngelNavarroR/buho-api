@@ -37,6 +37,7 @@ public class TokenUsuarioFilter extends OncePerRequestFilter {
 
     private final TokenJwt token;
     private final List<String> rutasPublicas;
+    private final List<String> rutasSensibles;
     private final VerificadorAcceso verificador;
     private final String encabezadoToken;
     private final String prefijoToken;
@@ -59,8 +60,8 @@ public class TokenUsuarioFilter extends OncePerRequestFilter {
                     + "defina la clave o apague el interruptor");
         }
         token.avisosClave().forEach(a -> LOG.warn("[Seguridad] buho.seguridad.jwt.secret: {}", a));
-        this.rutasPublicas = props.getRutasPublicas() == null ? List.of() : props.getRutasPublicas().stream()
-                .filter(s -> s != null && !s.isBlank()).map(String::trim).collect(Collectors.toList());
+        this.rutasPublicas = patrones(props.getRutasPublicas());
+        this.rutasSensibles = patrones(props.getRutasSensibles());
         this.verificador = verificador;
         this.encabezadoToken = texto(props.getEncabezadoToken(), "Authorization");
         this.prefijoToken = props.getPrefijoToken() == null ? "" : props.getPrefijoToken();
@@ -76,6 +77,16 @@ public class TokenUsuarioFilter extends OncePerRequestFilter {
         p.getJwt().setSecret(secreto);
         p.setRutasPublicas(rutasPublicas);
         return p;
+    }
+
+    private static List<String> patrones(List<String> valores) {
+        return valores == null ? List.of() : valores.stream()
+                .filter(s -> s != null && !s.isBlank()).map(String::trim).collect(Collectors.toList());
+    }
+
+    /** Lo que se escribe en el log: la URI, o el patrón si la ruta es sensible. */
+    String uriParaLog(HttpServletRequest request, String ruta) {
+        return rutasSensibles.stream().filter(p -> PATRON.match(p, ruta)).findFirst().orElseGet(request::getRequestURI);
     }
 
     private static String texto(String valor, String porOmision) {
@@ -127,7 +138,7 @@ public class TokenUsuarioFilter extends OncePerRequestFilter {
         String usuario = bearer == null ? null : token.usuarioDe(bearer, Instant.now().getEpochSecond()).orElse(null);
         if (usuario == null) {
             LOG.warn("[Seguridad] 401 {} {} desde {}: token ausente, inválido o vencido",
-                    request.getMethod(), request.getRequestURI(), request.getRemoteAddr());
+                    request.getMethod(), uriParaLog(request, ruta), request.getRemoteAddr());
             rechazar(response, 401, mensajeNoAutorizado);
             return;
         }
@@ -135,7 +146,7 @@ public class TokenUsuarioFilter extends OncePerRequestFilter {
             String declarado = request.getHeader(encabezadoUsuario);
             if (declarado != null && !declarado.trim().equalsIgnoreCase(usuario)) {
                 LOG.warn("[Seguridad] {}='{}' no coincide con el token ('{}'): se usa el del token en {} {}",
-                        encabezadoUsuario, declarado, usuario, request.getMethod(), request.getRequestURI());
+                        encabezadoUsuario, declarado, usuario, request.getMethod(), uriParaLog(request, ruta));
             }
         }
         if (verificador != null) {

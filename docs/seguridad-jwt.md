@@ -71,6 +71,7 @@ curl -i -X POST http://localhost:8080/filters/findBy/count \
 | `buho.seguridad.jwt.audiencia` | vacío | Si tiene valor, el `aud` del token (texto o lista) debe incluirlo. Úselo para que un token emitido para otro servicio no sirva aquí. Desde 1.0.22. |
 | `buho.seguridad.url-patterns` | `/*` | Patrones del contenedor servlet donde se registra el filtro (lista). Cámbielo para proteger solo una parte de la aplicación, por ejemplo `/filters/*`. Desde 1.0.22. |
 | `buho.seguridad.rutas-publicas` | `/actuator/**` | Patrones Ant, sin el context-path, que no exigen token (lista). |
+| `buho.seguridad.rutas-sensibles` | (vacío) | Patrones Ant, sin el context-path, de rutas con datos sensibles: el log escribe el patrón y no la URI. |
 | `buho.seguridad.encabezado-token` | `Authorization` | Cabecera que trae el token. |
 | `buho.seguridad.prefijo-token` | `Bearer ` | Prefijo del valor, sin distinguir mayúsculas; vacío = el valor entero es el token. |
 | `buho.seguridad.encabezado-usuario` | `user` | Cabecera que la aplicación ve con el usuario del token (reemplaza la del cliente); vacío = no se toca. |

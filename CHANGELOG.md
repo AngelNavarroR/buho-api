@@ -5,6 +5,10 @@ vieja. Las versiones anteriores a 1.0.16 se reconstruyeron comparando las fuente
 
 ## Sin publicar
 
+## 1.0.24 (2026-12-22)
+
+- `buho.seguridad.rutas-sensibles`: patrones Ant de rutas que llevan datos sensibles (p. ej. una clave). En sus avisos,
+  el filtro de token escribe el patrón en el log y no la URI.
 - El builder de `BusquedaModel` admite `seek(Boolean)` y `groupsBy(String...)`. `pageSize(Boolean)` queda
   obsoleto; use `distinct(Boolean)` para configurar `distinct`.
 - Fábricas `WhereCondition.lte`, `lt`, `gt` y `ne` para crear condiciones de comparación desde Java.

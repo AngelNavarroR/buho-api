@@ -20,12 +20,12 @@ Requisitos: Java 17+, Spring Boot 3.3 o superior con Spring MVC (`spring-boot-st
 <dependency>
     <groupId>io.github.angelnavarror</groupId>
     <artifactId>buho-api</artifactId>
-    <version>1.0.23</version>
+    <version>1.0.24</version>
 </dependency>
 ```
 
 ```groovy
-implementation 'io.github.angelnavarror:buho-api:1.0.23'
+implementation 'io.github.angelnavarror:buho-api:1.0.24'
 ```
 
 No hace falta `@ComponentScan` ni anotaciones: la autoconfiguración registra los endpoints en `/filters`.

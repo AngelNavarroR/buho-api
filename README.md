@@ -43,14 +43,14 @@ Maven:
 <dependency>
     <groupId>io.github.angelnavarror</groupId>
     <artifactId>buho-api</artifactId>
-    <version>1.0.23</version>
+    <version>1.0.24</version>
 </dependency>
 ```
 
 Gradle:
 
 ```groovy
-implementation 'io.github.angelnavarror:buho-api:1.0.23'
+implementation 'io.github.angelnavarror:buho-api:1.0.24'
 ```
 
 No hace falta `@ComponentScan`: la autoconfiguración registra los endpoints en `/filters` (cambie la ruta con
@@ -230,6 +230,7 @@ Tabla completa, alias, tipos, fechas, JOINs y 15 ejemplos:
 | `buho.seguridad.jwt.audiencia` | vacío | Si tiene valor, el `aud` debe incluirlo. |
 | `buho.seguridad.url-patterns` | `/*` | Patrones donde se registra el filtro. |
 | `buho.seguridad.rutas-publicas` | `/actuator/**` | Patrones Ant sin token. |
+| `buho.seguridad.rutas-sensibles` | (vacío) | Patrones Ant cuya URI no se escribe en el log. |
 | `buho.seguridad.encabezado-token` | `Authorization` | Cabecera del token. |
 | `buho.seguridad.prefijo-token` | `Bearer ` | Prefijo del valor; vacío = sin prefijo. |
 | `buho.seguridad.encabezado-usuario` | `user` | Cabecera con el usuario del token; vacío = no se toca. |

@@ -13,6 +13,8 @@ public class SeguridadTokenProperties {
     private boolean exigirToken;
     /** Patrones Ant (sin el context-path) que no exigen token. */
     private List<String> rutasPublicas = new ArrayList<>(List.of("/actuator/**"));
+    /** Patrones Ant (sin el context-path) de rutas con datos sensibles: el log escribe el patrón y no la URI. */
+    private List<String> rutasSensibles = new ArrayList<>();
     /** Encabezado que trae el token. */
     private String encabezadoToken = "Authorization";
     /** Prefijo del valor del encabezado (sin distinguir mayúsculas); vacío = el valor entero es el token. */
@@ -49,6 +51,14 @@ public class SeguridadTokenProperties {
 
     public void setRutasPublicas(List<String> rutasPublicas) {
         this.rutasPublicas = rutasPublicas;
+    }
+
+    public List<String> getRutasSensibles() {
+        return rutasSensibles;
+    }
+
+    public void setRutasSensibles(List<String> rutasSensibles) {
+        this.rutasSensibles = rutasSensibles;
     }
 
     public String getEncabezadoToken() {
