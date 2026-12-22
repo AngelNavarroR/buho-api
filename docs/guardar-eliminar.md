@@ -140,7 +140,8 @@ que no existe responden 409 y no se borra nada (antes respondía `estado: true` 
 
 ## Errores
 
-Desde 1.0.22 los tres endpoints responden con el motivo en la cabecera `error` y revierten la transacción:
+Desde 1.0.22 los tres endpoints responden con el motivo en la cabecera `error` y revierten la transacción.
+Si la excepción no trae mensaje, la cabecera usa «Error al procesar <ruta> (<Excepción>)»; los saltos de línea y tabuladores se quitan.
 
 | Estado | Causa |
 |--------|-------|

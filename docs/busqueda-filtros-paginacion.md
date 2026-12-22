@@ -483,6 +483,7 @@ Respuesta: `[{ "id": 1, "nombre": "...", "precio": 1200.00 }, ...]` con solo los
 Un error responde sin cuerpo y con el motivo en la cabecera `error`. El motivo nombra la entidad, el campo y el
 comparador, nunca los valores enviados. Desde 1.0.22, un error que no es de la petición (base caída, tiempo agotado)
 responde «Error al procesar <ruta> (<Excepción>)» y el detalle queda en el log.
+Si la excepción no trae mensaje, la cabecera usa «Error al procesar <ruta> (<Excepción>)»; los saltos de línea y tabuladores se quitan.
 
 | Estado | Causa | Cómo corregirla |
 |--------|-------|-----------------|

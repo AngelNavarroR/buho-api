@@ -5,6 +5,12 @@ vieja. Las versiones anteriores a 1.0.16 se reconstruyeron comparando las fuente
 
 ## Sin publicar
 
+## 1.0.25 (2026-12-22)
+
+- La cabecera `error` nunca sale vacía: si la excepción no trae mensaje, dice «Error al procesar <ruta> (<Excepción>)».
+  También se quitan los tabuladores. En `/findBy`, `<ruta>` es `/findBy`, como en los demás endpoints, y no la URI completa.
+- Pruebas `MockMvc` de los errores 409 y 403 de todos los endpoints.
+
 ## 1.0.24 (2026-12-22)
 
 - `buho.seguridad.rutas-sensibles`: patrones Ant de rutas que llevan datos sensibles (p. ej. una clave). En sus avisos,
