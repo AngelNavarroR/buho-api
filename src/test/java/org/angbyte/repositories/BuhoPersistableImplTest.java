@@ -17,6 +17,11 @@ import java.lang.reflect.Method;
 import java.math.BigDecimal;
 import java.util.*;
 
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -567,6 +572,58 @@ class BuhoPersistableImplTest {
         BusquedaModel sinEntidad = filtroInvalido("NoExiste", "id", new BusquedaModel.WhereCondition("EQ", List.of("1")));
         assertThrows(FiltroInvalidoException.class, () -> repo.count(sinEntidad), "count: entidad inexistente");
         assertThrows(FiltroInvalidoException.class, () -> repo.exists(sinEntidad), "exists: entidad inexistente");
+    }
+
+    @Test
+    @DisplayName("FILTRO INVÁLIDO: registra el motivo en FINE y no en WARNING")
+    void testFiltroInvalidoRegistraEnFine() throws Exception {
+        Logger logger = Logger.getLogger(BuhoPersistableImpl.class.getName());
+        List<LogRecord> registros = new ArrayList<>();
+
+        Handler handler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                registros.add(record);
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+
+        Level nivelAnterior = logger.getLevel();
+        boolean useParentHandlers = logger.getUseParentHandlers();
+
+        try {
+            logger.setLevel(Level.FINE);
+            logger.setUseParentHandlers(false);
+            handler.setLevel(Level.ALL);
+            logger.addHandler(handler);
+
+            BuhoPersistableImpl<Object> repo = newRepo();
+            BusquedaModel filtro = filtroInvalido(
+                    "Predio",
+                    "noExiste",
+                    new BusquedaModel.WhereCondition("EQ", List.of("x"))
+            );
+
+            assertThrows(FiltroInvalidoException.class, () -> repo.count(filtro));
+
+            assertEquals(1, registros.size(),
+                    "Debe registrarse exactamente un mensaje");
+            assertEquals(Level.FINE, registros.get(0).getLevel(),
+                    "El detalle del filtro inválido debe registrarse en FINE");
+            assertTrue(registros.get(0).getMessage().contains("Predio.noExiste"),
+                    "El mensaje debe identificar la entidad y el campo inválido");
+        } finally {
+            logger.removeHandler(handler);
+            logger.setLevel(nivelAnterior);
+            logger.setUseParentHandlers(useParentHandlers);
+        }
     }
 
     /** Objeto simple para probar las validaciones de guardado. */

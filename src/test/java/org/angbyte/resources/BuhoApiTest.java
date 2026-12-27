@@ -20,6 +20,12 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.util.List;
 
+import java.util.ArrayList;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
+
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -96,14 +102,60 @@ class BuhoApiTest {
         String mensaje = "Filtro invalido en Producto.codigo: campo inexistente";
         stubError(ruta, new FiltroInvalidoException(mensaje, null));
 
-        MvcResult res = mockMvc.perform(post("/filters" + ruta)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(jsonParaRuta(ruta)))
-                .andExpect(status().isConflict())
-                .andExpect(header().string("error", mensaje))
-                .andReturn();
+        Logger logger = Logger.getLogger(BuhoApi.class.getName());
+        List<LogRecord> registros = new ArrayList<>();
 
-        assertSinStacktraceNiSaltos(res.getResponse().getHeader("error"), res.getResponse().getContentAsString());
+        Handler handler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                registros.add(record);
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+
+        Level nivelAnterior = logger.getLevel();
+        boolean useParentHandlers = logger.getUseParentHandlers();
+
+        try {
+            logger.setLevel(Level.ALL);
+            logger.setUseParentHandlers(false);
+            handler.setLevel(Level.ALL);
+            logger.addHandler(handler);
+
+            MvcResult res = mockMvc.perform(post("/filters" + ruta)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(jsonParaRuta(ruta)))
+                    .andExpect(status().isConflict())
+                    .andExpect(header().string("error", mensaje))
+                    .andReturn();
+
+            assertSinStacktraceNiSaltos(
+                    res.getResponse().getHeader("error"),
+                    res.getResponse().getContentAsString()
+            );
+
+            assertEquals(1, registros.size(),
+                    "Debe registrarse exactamente un mensaje");
+
+            LogRecord registro = registros.get(0);
+
+            assertEquals(Level.WARNING, registro.getLevel());
+            assertTrue(registro.getMessage().contains(ruta),
+                    "El log debe incluir la ruta");
+            assertTrue(registro.getMessage().contains(mensaje),
+                    "El log debe incluir el motivo del filtro inválido");
+        } finally {
+            logger.removeHandler(handler);
+            logger.setLevel(nivelAnterior);
+            logger.setUseParentHandlers(useParentHandlers);
+        }
     }
 
     @ParameterizedTest(name = "409 sanitiza saltos de línea en {0}")
