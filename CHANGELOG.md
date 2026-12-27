@@ -5,6 +5,8 @@ vieja. Las versiones anteriores a 1.0.16 se reconstruyeron comparando las fuente
 
 ## Sin publicar
 
+Los filtros inválidos se registran en FINE desde el repositorio para evitar avisos duplicados. La API mantiene un único WARNING con la ruta y el motivo del error.
+
 ## 1.0.25 (2026-12-22)
 
 - La cabecera `error` nunca sale vacía: si la excepción no trae mensaje, dice «Error al procesar <ruta> (<Excepción>)».

@@ -1177,15 +1177,15 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
         return builder.isTrue(when.as(Boolean.class));
     }
 
-    /** Entidad que no está en el modelo JPA: se registra en WARNING y se responde como filtro inválido. */
+    /** Entidad que no está en el modelo JPA: se registra en FINE y se responde como filtro inválido. */
     private FiltroInvalidoException entidadNoEncontrada(String entidad) {
         String mensaje = limpiar("Entidad no encontrada: " + entidad);
-        LOGGER.log(Level.WARNING, mensaje);
+        LOGGER.log(Level.FINE, mensaje);
         return new FiltroInvalidoException(mensaje, null);
     }
 
     /**
-     * Arma la excepción de un filtro que no se pudo construir y la registra en WARNING con
+     * Arma la excepción de un filtro que no se pudo construir y la registra en FINE con
      * entidad, campo y comparador, sin los valores. El stacktrace lo registra quien responda.
      */
     private FiltroInvalidoException filtroInvalido(String entidad, String campo, BusquedaModel.WhereCondition condicion,
@@ -1197,7 +1197,7 @@ public class BuhoPersistableImpl<T> implements BuhoPersistable {
         String c = campo == null ? "" : (campo.length() > 100 ? campo.substring(0, 100) : campo);
         String mensaje = limpiar("Filtro invalido en " + entidad + "." + c
                                  + (comparador == null ? "" : " (" + comparador + ")") + ": " + motivo);
-        LOGGER.log(Level.WARNING, mensaje);
+        LOGGER.log(Level.FINE, mensaje);
         return new FiltroInvalidoException(mensaje, causa);
     }
 
